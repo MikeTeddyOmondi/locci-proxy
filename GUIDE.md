@@ -89,6 +89,10 @@ server:                    # required
   tls:                     # optional
     cert_path: ./certs/cert.pem
     key_path:  ./certs/key.pem
+  connection_pool:         # optional, upstream connection reuse
+    max_idle: 128          # idle keepalive connections kept (Pingora default 128)
+    idle_timeout_secs: 60  # close pooled connections idle longer than this
+    connect_timeout_secs: 10 # overrides upstream_connect_timeout_secs when set
 
 logging:                   # optional
   level: info              # trace | debug | info | warn | error
