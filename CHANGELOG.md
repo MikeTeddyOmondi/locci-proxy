@@ -22,6 +22,8 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - TASK-001: Gateway upstream load balancing — each upstream group in `api_gateway` now gets its own `LoadBalancer<RoundRobin>` with health-check background task; `upstream_peer` calls `lb.select()` instead of `servers.first()` ([#14](https://github.com/MikeTeddyOmondi/locci-proxy/pull/14))
 
 ### Fixed
+- TASK-013: Route `methods` are enforced: routes match on path and method, `405` with `Allow` when only the method is wrong; the matched route is resolved once per request instead of three regex scans
+- TASK-013: Gateway mode no longer drops the query string when forwarding (`/users?page=2` reached the upstream as `/users`)
 - TASK-012: Absolute-form URI forwarding — proxy was passing `GET http://host/path HTTP/1.1` verbatim to upstreams (origin form `GET /path` required); caused 100% HTTP 404 on all bench and rewrk traffic in both lb and gateway modes
 - TASK-012: Wire `workers` config to Pingora `ServerConf::threads` — field was parsed but `Server::new(None)` discarded it, leaving every deployment silently running on a single proxy thread
 - TASK-004: Pre-compile strip-prefix regex at startup — eliminates runtime `unwrap()` on the hot path ([#12](https://github.com/MikeTeddyOmondi/locci-proxy/pull/12))

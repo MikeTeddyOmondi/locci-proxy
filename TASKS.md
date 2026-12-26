@@ -246,3 +246,7 @@ Benchmarks produced 100% HTTP 404 responses; proxy worker count was silently ign
 | TASK-010 | `feat/connection-pool-config` | Done |
 | TASK-011 | `feat/structured-logging` | Done (PR #18) |
 | TASK-012 | `chore/optimisations` | Open |
+| TASK-013 | `fix/route-methods` | Done |
+| TASK-014 | `fix/upstream-tls` | Open |
+| TASK-015 | `fix/rate-limit-hardening` | Open |
+| TASK-016 | `fix/control-api-hardening` | Open |

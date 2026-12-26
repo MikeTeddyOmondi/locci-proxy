@@ -316,6 +316,8 @@ routes:
 
 A request to `/api/users/123` will match `users_api` (pattern length 11) before `web_app` (pattern length 2), regardless of the order they appear in the YAML file.
 
+A route matches only when both its `path_pattern` and its `methods` match (case-insensitive; an empty list allows any method). The first route that matches both wins, so two routes can share a path with different methods. If the path matches but no route allows the method, the proxy returns `405 Method Not Allowed` with an `Allow` header. `OPTIONS` is always allowed on routes that use the `cors` middleware, so preflights work.
+
 ### Strip prefix
 
 When `strip_prefix: true`, the portion of the path matched by `path_pattern` is removed before the request is forwarded upstream.

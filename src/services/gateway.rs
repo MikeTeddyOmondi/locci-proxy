@@ -47,6 +47,8 @@ pub struct GatewayCtx {
     pub server: String,
     /// Set by the cors middleware; added to the response in response_filter.
     pub cors_origin: Option<String>,
+    /// Index into the state's routes, set once in request_filter.
+    pub route: Option<usize>,
     /// Snapshot taken when the request starts, so a reload never changes it mid-request.
     pub state: Arc<GatewayState>,
 }
@@ -115,12 +117,36 @@ impl GatewayState {
         &self.upstreams
     }
 
+    /// Index of the first route matching both path and method. When the path matches but
+    /// no route allows the method, returns the allowed methods (for a 405 `Allow` header).
     fn match_route(
         &self,
         path: &str,
-    ) -> Option<&(regex::Regex, Option<regex::Regex>, RouteConfig)> {
-        self.routes.iter().find(|(re, _, _)| re.is_match(path))
+        method: &http::Method,
+    ) -> std::result::Result<usize, Vec<&str>> {
+        let mut allowed = Vec::new();
+        for (i, (re, _, route)) in self.routes.iter().enumerate() {
+            if !re.is_match(path) {
+                continue;
+            }
+            if route_allows(route, method) {
+                return Ok(i);
+            }
+            allowed.extend(route.methods.iter().map(String::as_str));
+        }
+        Err(allowed)
     }
+}
+
+/// Empty `methods` allows any method. OPTIONS is allowed on cors routes so preflights
+/// reach the cors middleware.
+fn route_allows(route: &RouteConfig, method: &http::Method) -> bool {
+    route.methods.is_empty()
+        || route
+            .methods
+            .iter()
+            .any(|m| m.eq_ignore_ascii_case(method.as_str()))
+        || (method == http::Method::OPTIONS && route.middlewares.iter().any(|m| m == "cors"))
 }
 
 #[async_trait]
@@ -133,6 +159,7 @@ impl ProxyHttp for GatewayProxy {
             request_id: super::next_request_id(),
             server: String::new(),
             cors_origin: None,
+            route: None,
             state: self.state.load_full(),
         }
     }
@@ -142,8 +169,23 @@ impl ProxyHttp for GatewayProxy {
     async fn request_filter(&self, session: &mut Session, ctx: &mut Self::CTX) -> Result<bool> {
         let st = ctx.state.clone();
         let path = session.req_header().uri.path().to_owned();
-        let Some((_, _, route)) = st.match_route(&path) else {
-            return Ok(false); // upstream_peer answers 404
+        let route = match st.match_route(&path, &session.req_header().method) {
+            Ok(i) => {
+                ctx.route = Some(i);
+                &st.routes[i].2
+            }
+            Err(allowed) if !allowed.is_empty() => {
+                let mut resp = ResponseHeader::build(405, Some(2))?;
+                let mut allowed: Vec<String> =
+                    allowed.iter().map(|m| m.to_ascii_uppercase()).collect();
+                allowed.sort();
+                allowed.dedup();
+                resp.insert_header("allow", allowed.join(", "))?;
+                resp.insert_header("content-length", "0")?;
+                session.write_response_header(Box::new(resp), true).await?;
+                return Ok(true);
+            }
+            Err(_) => return Ok(false), // upstream_peer answers 404
         };
         let header = |s: &Session, name: &str| {
             s.req_header()
@@ -241,7 +283,7 @@ impl ProxyHttp for GatewayProxy {
         let st = ctx.state.clone();
         let path = session.req_header().uri.path().to_owned();
 
-        let (_, _, route) = st.match_route(&path).ok_or_else(|| {
+        let (_, _, route) = ctx.route.map(|i| &st.routes[i]).ok_or_else(|| {
             Error::explain(
                 HTTPStatus(404),
                 ProxyError::NoMatchingRoute { path: path.clone() }.to_string(),
@@ -299,18 +341,18 @@ impl ProxyHttp for GatewayProxy {
         // Proxy clients send absolute-form URIs ("GET http://host/path HTTP/1.1").
         // Upstreams expect origin form ("GET /path HTTP/1.1"). Always normalise,
         // and additionally strip the route prefix when strip_prefix: true.
-        let path = session.req_header().uri.path().to_owned();
-
-        let new_path = if let Some((_, Some(strip_re), _)) = st.match_route(&path) {
-            let stripped = strip_re.replace(&path, "").to_string();
-            if stripped.is_empty() {
-                "/".to_owned()
-            } else {
-                stripped
-            }
-        } else {
-            path
+        let uri = &session.req_header().uri;
+        let path = uri.path();
+        let strip_re = ctx.route.and_then(|i| st.routes[i].1.as_ref());
+        let mut new_path = match strip_re.map(|re| re.replace(path, "")) {
+            Some(stripped) if stripped.is_empty() => "/".to_owned(),
+            Some(stripped) => stripped.into_owned(),
+            None => path.to_owned(),
         };
+        if let Some(q) = uri.query() {
+            new_path.push('?');
+            new_path.push_str(q);
+        }
 
         let uri = new_path.parse().map_err(|_| {
             Error::explain(
@@ -409,4 +451,56 @@ pub fn add_gateway_service(
     };
     tracing::info!("API gateway listening on {scheme}://{addr}");
     Ok(state)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use http::Method;
+
+    const CFG: &str = r#"
+mode: api_gateway
+server: { bind_address: "127.0.0.1:0" }
+upstreams:
+  a: { servers: ["127.0.0.1:1"], strategy: round_robin }
+api_gateway:
+  routes:
+    read:  { path_pattern: "^/users", methods: [GET], upstream: a, middlewares: [cors] }
+    write: { path_pattern: "^/users", methods: [post], upstream: a, middlewares: [] }
+    any:   { path_pattern: "^/open", methods: [], upstream: a, middlewares: [] }
+  middlewares:
+    cors: { allowed_origins: ["*"], allowed_methods: [GET], allowed_headers: [] }
+control_api: { enabled: false, bind_address: "127.0.0.1:0" }
+"#;
+
+    #[tokio::test]
+    async fn routes_match_on_path_and_method() {
+        let cfg: UnifiedConfig = serde_yaml::from_str(CFG).unwrap();
+        let pools = HashMap::from([(
+            "a".to_owned(),
+            crate::services::lb::spawn_lb(&cfg, "a").unwrap(),
+        )]);
+        let st = GatewayState::new(&cfg, pools).unwrap();
+        let methods_of = |i: usize| st.routes[i].2.methods.clone();
+        assert_eq!(
+            st.match_route("/users", &Method::GET).map(methods_of),
+            Ok(vec!["GET".to_owned()])
+        );
+        assert_eq!(
+            st.match_route("/users/1", &Method::POST).map(methods_of),
+            Ok(vec!["post".to_owned()])
+        );
+        assert!(
+            st.match_route("/users", &Method::OPTIONS).is_ok(),
+            "preflight on cors route"
+        );
+        let mut allowed = st.match_route("/users", &Method::DELETE).unwrap_err();
+        allowed.sort();
+        assert_eq!(allowed, vec!["GET", "post"]);
+        assert!(
+            st.match_route("/open", &Method::PATCH).is_ok(),
+            "empty methods = any"
+        );
+        assert_eq!(st.match_route("/nope", &Method::GET), Err(vec![]));
+    }
 }
