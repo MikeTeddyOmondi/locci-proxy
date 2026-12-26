@@ -47,6 +47,29 @@ pub enum ProxyError {
     #[error("invalid health-check URI '{uri}': {reason}")]
     InvalidHealthCheckUri { uri: String, reason: String },
 
+    #[error("route '{route}': middleware '{name}': {reason}")]
+    InvalidMiddleware {
+        route: String,
+        name: String,
+        reason: String,
+    },
+
+    #[error("control_api.bind_address '{addr}' is not loopback: set control_api.api_key")]
+    InsecureControlApi { addr: String },
+
+    #[error("could not bind control API on '{addr}': {source}")]
+    ControlApiBind {
+        addr: String,
+        #[source]
+        source: std::io::Error,
+    },
+
+    #[error("TLS {kind} file '{path}' not found")]
+    TlsFileMissing { kind: &'static str, path: String },
+
+    #[error("could not start TLS listener on '{addr}': {reason}")]
+    TlsListener { addr: String, reason: String },
+
     // ── Request-time (used for message text in pingora Error::new_str) ────────
     #[error("upstream group '{name}' not found")]
     UpstreamNotFound { name: String },

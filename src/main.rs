@@ -1,5 +1,10 @@
 use std::sync::Arc;
-use tracing::info;
+use tokio::signal::unix::{SignalKind, signal};
+use tracing::{error, info};
+
+#[cfg(target_env = "musl")]
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 mod api;
 mod config;
@@ -9,7 +14,7 @@ mod services;
 
 use config::{OperationMode, UnifiedConfig, cli::parse_cli};
 use errors::ProxyResult;
-use services::ServiceManager;
+use services::{Proxy, ServiceManager};
 
 fn main() -> ProxyResult<()> {
     // Load .env first so RUST_LOG is in the environment before anything reads it.
@@ -53,6 +58,18 @@ fn main() -> ProxyResult<()> {
         config.server.bind_address = bind.clone();
     }
 
+    if let Err(e) = config.validate() {
+        eprintln!("error: {e}");
+        std::process::exit(1);
+    }
+    let api = &config.control_api;
+    if api.enabled && !api.is_loopback() && api.key().is_some_and(|k| k.len() < 32) {
+        tracing::warn!(
+            bind = %api.bind_address,
+            "control_api.api_key is shorter than 32 characters on a non-loopback address"
+        );
+    }
+
     info!(
         mode = ?config.mode,
         bind = %config.server.bind_address,
@@ -69,29 +86,67 @@ fn main() -> ProxyResult<()> {
         if let Some(w) = config.server.workers {
             server_conf.threads = w;
         }
+        if let Some(n) = config
+            .server
+            .connection_pool
+            .as_ref()
+            .and_then(|p| p.max_idle)
+        {
+            server_conf.upstream_keepalive_pool_size = n;
+        }
         server_conf
     };
     let mut server =
         pingora_core::server::Server::new_with_opt_and_conf(None, pingora_server_config);
     server.bootstrap();
 
-    let manager = Arc::new(ServiceManager::new(config.clone()));
+    let setup = match config.mode {
+        OperationMode::LoadBalancer => {
+            services::lb::add_lb_service(&mut server, &config).map(Proxy::Lb)
+        }
+        OperationMode::ApiGateway => {
+            services::gateway::add_gateway_service(&mut server, &config).map(Proxy::Gateway)
+        }
+    };
+    let proxy = setup.unwrap_or_else(|e| {
+        eprintln!("error: {e}");
+        std::process::exit(1);
+    });
+    let manager = Arc::new(ServiceManager::new(config.clone(), proxy));
 
-    match config.mode {
-        OperationMode::LoadBalancer => services::lb::add_lb_service(&mut server, &config)?,
-        OperationMode::ApiGateway => services::gateway::add_gateway_service(&mut server, &config)?,
-    }
-
-    // Control API runs on its own tokio runtime in a background thread.
-    if config.control_api.enabled {
-        let control_cfg = config.control_api.clone();
-        let mgr = manager.clone();
-        std::thread::spawn(move || {
-            tokio::runtime::Runtime::new()
-                .unwrap()
-                .block_on(api::start_control_api(mgr, control_cfg));
+    // SIGHUP reload and the control API share one tokio runtime in a background thread.
+    // The handler and listener are set up here, before serving: an early SIGHUP must not
+    // kill the process, and a busy control port must stop startup.
+    let rt = tokio::runtime::Runtime::new().expect("start tokio runtime");
+    let (mut hup, control) = {
+        let _guard = rt.enter();
+        let hup = signal(SignalKind::hangup()).expect("install SIGHUP handler");
+        let control = config.control_api.enabled.then(|| {
+            api::bind(&config.control_api).unwrap_or_else(|e| {
+                eprintln!("error: {e}");
+                std::process::exit(1);
+            })
         });
-    }
+        (hup, control)
+    };
+    let config_path = cli.config.clone();
+    std::thread::spawn(move || {
+        rt.block_on(async move {
+            let mgr = manager.clone();
+            tokio::spawn(async move {
+                while hup.recv().await.is_some() {
+                    match mgr.reload_from_file(&config_path) {
+                        Ok(()) => info!(path = %config_path, "config reloaded"),
+                        Err(e) => error!(path = %config_path, "reload failed, keeping current config: {e}"),
+                    }
+                }
+            });
+            match control {
+                Some(listener) => api::start_control_api(manager, listener).await,
+                None => std::future::pending::<()>().await,
+            }
+        });
+    });
 
     server.run_forever();
 }

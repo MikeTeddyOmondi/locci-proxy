@@ -58,13 +58,16 @@ Download from the GitHub releases page. Binaries are provided for:
 
 | Platform | File |
 |---|---|
-| Linux x64 | `locci-proxy-linux-amd64` |
-| Linux ARM64 | `locci-proxy-linux-arm64` |
-| macOS Apple Silicon | `locci-proxy-darwin-arm64` |
+| Linux x64 (static, musl) | `locci-proxy-linux-amd64.tar.gz` |
+| Linux ARM64 (static, musl) | `locci-proxy-linux-arm64.tar.gz` |
+| macOS Apple Silicon | `locci-proxy-darwin-arm64.tar.gz` |
+
+Each archive has a `.sha256` next to it. The Linux binaries are statically linked, so they run on any distribution.
 
 ```bash
-chmod +x locci-proxy-linux-amd64
-./locci-proxy-linux-amd64 --config config.yaml
+shasum -a 256 -c locci-proxy-linux-amd64.tar.gz.sha256
+tar xzf locci-proxy-linux-amd64.tar.gz
+./locci-proxy --config config.yaml
 ```
 
 ### Docker
@@ -89,6 +92,10 @@ server:                    # required
   tls:                     # optional
     cert_path: ./certs/cert.pem
     key_path:  ./certs/key.pem
+  connection_pool:         # optional, upstream connection reuse
+    max_idle: 128          # idle keepalive connections kept (Pingora default 128)
+    idle_timeout_secs: 60  # close pooled connections idle longer than this
+    connect_timeout_secs: 10 # overrides upstream_connect_timeout_secs when set
 
 logging:                   # optional
   level: info              # trace | debug | info | warn | error
@@ -215,7 +222,7 @@ it straightforward to alert on upstream failures in Grafana.
 
 ### TLS upstreams
 
-Set `tls: true` to connect to upstream servers over TLS. Use `sni` to set the Server Name Indication hostname when it differs from the server address.
+Set `tls: true` to connect to upstream servers over TLS. The certificate is verified against `sni`, which defaults to the host of the first server address; set it explicitly when servers are IPs or have different hostnames. For TLS upstreams the `Host` header sent upstream is set to the `sni` name.
 
 ```yaml
 upstreams:
@@ -226,6 +233,20 @@ upstreams:
     tls: true
     sni: "backend.internal"
 ```
+
+### TLS termination
+
+Set `server.tls` to serve HTTPS on `bind_address` instead of plain HTTP. The proxy refuses to start if either file is missing.
+
+```yaml
+server:
+  bind_address: "0.0.0.0:8443"
+  tls:
+    cert_path: ./certs/cert.pem
+    key_path:  ./certs/key.pem
+```
+
+For local testing, `just certs` writes a self-signed cert for `localhost` to `certs/`. Test with `curl -k https://localhost:8443/`.
 
 ---
 
@@ -298,6 +319,8 @@ routes:
 
 A request to `/api/users/123` will match `users_api` (pattern length 11) before `web_app` (pattern length 2), regardless of the order they appear in the YAML file.
 
+A route matches only when both its `path_pattern` and its `methods` match (case-insensitive; an empty list allows any method). The first route that matches both wins, so two routes can share a path with different methods. If the path matches but no route allows the method, the proxy returns `405 Method Not Allowed` with an `Allow` header. `OPTIONS` is always allowed on routes that use the `cors` middleware, so preflights work.
+
 ### Strip prefix
 
 When `strip_prefix: true`, the portion of the path matched by `path_pattern` is removed before the request is forwarded upstream.
@@ -314,27 +337,47 @@ A request to `/api/users` becomes `/users` when it reaches the backend. If strip
 
 ### Middlewares
 
-Middleware names can be listed per route and are declared globally under `api_gateway.middlewares`. The middleware system is currently a configuration stub — the fields are parsed and stored but middleware logic is not yet executed at request time.
+Middlewares are configured once under `api_gateway.middlewares` and enabled per route by name. They run in the order listed, before the request is forwarded. A route that names an unknown middleware, or one that is not configured, stops the proxy at startup.
 
-Declared middleware config fields:
+| Route name | Config section | Rejects with |
+|---|---|---|
+| `rate_limit` (or `rate_limiting`) | `rate_limiting` | `429 Too Many Requests` |
+| `auth` (or `authentication`) | `authentication` | `401 Unauthorized` |
+| `cors` | `cors` | answers preflights with `204 No Content` |
 
 ```yaml
 api_gateway:
+  routes:
+    users_api:
+      path_pattern: "^/users"
+      upstream: users_server
+      methods: [GET, POST]
+      middlewares: [cors, rate_limit, auth]   # put cors first so preflights skip auth
+
   middlewares:
     rate_limiting:
-      requests_per_minute: 1000
-      burst_size: 100
-      key_header: X-API-Key
+      requests_per_minute: 1000   # refill rate
+      burst_size: 100             # bucket size (default: requests_per_minute)
+      key_header: X-Real-IP       # bucket key; falls back to the connection's IP
 
     authentication:
-      jwt_secret: "your-secret"
-      excluded_paths: [/health, /metrics]
+      jwt_secret: "your-secret"   # HS256; tokens must have a valid exp claim
+      excluded_paths: [/health, /metrics]   # exact path or any sub-path
 
     cors:
-      allowed_origins: ["*"]
+      allowed_origins: ["https://app.example.com"]   # or ["*"]
       allowed_methods: [GET, POST, PUT, DELETE]
-      allowed_headers: ["*"]
+      allowed_headers: [Authorization, Content-Type]
 ```
+
+Rate limiting is per instance by design: there is no shared store, so instances scale out with nothing to coordinate. With N instances behind a load balancer the effective limit is N times the configured one; divide by the instance count if you need a global figure.
+
+Choosing `key_header`:
+- Behind a load balancer, the connection's IP is the balancer's, so set `key_header` to a header your edge sets or overwrites (`X-Real-IP`, `CF-Connecting-IP`).
+- For a comma-separated header such as `X-Forwarded-For`, the **last** entry is used: the one the nearest proxy appended, which clients cannot choose.
+- Keying on an API key header only limits honest clients unless the key is also checked (for example by `auth` on the same route); otherwise a client can send a new value each time.
+
+Idle buckets are dropped once they have fully refilled (checked at most once a minute), so memory tracks recently active clients only.
 
 ---
 
@@ -375,12 +418,8 @@ The control API is a separate HTTP server (axum) that starts on `control_api.bin
 | Method | Path | Description |
 |---|---|---|
 | GET | `/api/v1/status` | Running mode and which service is active |
-| GET | `/api/v1/config` | Full loaded config serialised to JSON |
-| GET | `/api/v1/metrics` | Metrics stub (not yet wired to Prometheus) |
-| POST | `/api/v1/routes` | Add a route (not implemented) |
-| DELETE | `/api/v1/routes/:name` | Remove a route (not implemented) |
-| POST | `/api/v1/upstreams` | Add an upstream (not implemented) |
-| DELETE | `/api/v1/upstreams/:name/servers/:server` | Remove a server (not implemented) |
+| GET | `/api/v1/config` | Live config (after reloads) as JSON, secrets redacted |
+| GET | `/api/v1/metrics` | Prometheus metrics (text exposition format) |
 
 ### Status response
 
@@ -395,11 +434,25 @@ The control API is a separate HTTP server (axum) that starts on `control_api.bin
 
 ### Authentication
 
-Set `api_key` in the config to require a key. The current implementation stores the key in config but bearer token validation at the handler level is not yet enforced — this is a placeholder for production auth.
+Set `api_key` in the config to require `Authorization: Bearer <api_key>` on every control API request. Requests without it get `401`.
+
+- A `bind_address` that is not loopback (`127.0.0.1`, `::1`, `localhost`) **requires** `api_key`; the proxy refuses to start otherwise.
+- A key shorter than 32 characters on a non-loopback address logs a warning. The example configs ship a demo key: replace it before exposing the port.
+- The control port is bound at startup; if it is taken, the proxy exits with an error instead of running without it.
 
 ### Hot reload
 
-The hot-reload endpoints (routes and upstreams) are stubbed and return `501 Not Implemented`. The intended approach for runtime reconfiguration is to send `SIGHUP` to the process, which triggers a config reload and service rebuild.
+Send `SIGHUP` to reload the config file without a restart:
+
+```bash
+kill -HUP $(pgrep -f locci-proxy)
+```
+
+The new config is validated and swapped in atomically. Open connections are not dropped, and requests already in flight finish with the config they started with. If the new config is invalid, the error is logged and the running config is kept.
+
+Reloaded: `upstreams`, `load_balancer`, and `api_gateway` (routes and middlewares). Upstream pools whose settings did not change are kept, with their health state. Restart required: `mode`, `server` (bind address, TLS, workers, timeouts, connection pool), `logging`, `control_api`.
+
+The control API is read-only. The yaml file is the only source of proxy state, so every instance started from the same file behaves the same, with nothing to sync between instances. To change routes or upstreams, edit the file and send `SIGHUP`.
 
 ---
 
@@ -464,7 +517,7 @@ docker run \
 
 ### Docker Compose
 
-The included `compose.yaml` runs locci-proxy alongside Traefik for TLS termination and automatic Let's Encrypt certificates.
+The included `compose.yaml` runs locci-proxy alongside Traefik for TLS termination and automatic Let's Encrypt certificates. Without Traefik, let locci-proxy terminate TLS itself: set `server.tls` and mount the cert directory (see the comment in `compose.yaml`).
 
 Required environment variables:
 
@@ -495,9 +548,12 @@ The Traefik dashboard is available at `:8080` — remove that port mapping in pr
 - [just](https://github.com/casey/just) — task runner (`brew install just`)
 - Bun with json-server — for running the local examples (`bun add -g json-server`)
 
+After cloning, run `just hooks` once to enable the repo's git hooks in `.githooks/`: `pre-commit` rejects em and en dashes in added lines, `commit-msg` rejects AI attribution trailers.
+
 ### Common tasks
 
 ```bash
+just hooks          # enable .githooks (once per clone)
 just build          # cargo build
 just check          # cargo check (fast, no linking)
 just fmt            # cargo fmt
@@ -539,27 +595,33 @@ just          # shows all available recipes
 
 ### CI workflow (`.github/workflows/ci.yml`)
 
-Runs on every push and pull request to `main`. Steps:
+Runs on every push to `main` and on every pull request, whatever its base branch (so stacked PRs are checked too). Steps:
 
-1. `cargo fmt --check` — fails if code is not formatted
-2. `cargo clippy -- -D warnings` — fails on any lint warning
-3. `cargo test` — runs the test suite
+1. `cargo fmt --all -- --check`: fails if code is not formatted
+2. `cargo clippy --all-targets --all-features -- -D warnings`: fails on any lint warning
+3. `cargo test --all-features`: runs the test suite
 
 ### Release workflow (`.github/workflows/release.yml`)
 
 Triggered by a version tag (`v*`) or manually via `workflow_dispatch`.
 
-**Binary build jobs** run in parallel on platform-native runners:
+**Binary build jobs** run in parallel, with `--locked`, and nothing is emulated:
 
 | Target | Runner | Method |
 |---|---|---|
-| `x86_64-unknown-linux-gnu` | ubuntu-latest | native |
-| `aarch64-unknown-linux-gnu` | ubuntu-latest | `cross` |
+| `x86_64-unknown-linux-musl` | ubuntu-latest | `cargo zigbuild` (zig as the C toolchain) |
+| `aarch64-unknown-linux-musl` | ubuntu-latest | `cargo zigbuild` |
 | `aarch64-apple-darwin` | macos-latest | native |
 
-**Docker build job** uses QEMU + Buildx to produce a multi-platform image (`linux/amd64`, `linux/arm64`) and pushes to Docker Hub as `locci/proxy:<version>`.
+The Linux binaries are static (musl) and use mimalloc as the global allocator, because musl's default allocator serialises multi-threaded allocation. Each binary is packaged as `.tar.gz` with a `.sha256`.
 
-**Release job** downloads all binary artifacts, attaches them to a GitHub Release, and generates the release notes.
+**Docker build job** copies the two Linux binaries into `docker/release.Dockerfile` (`distroless/static`, nonroot) and lets Buildx assemble the `linux/amd64` + `linux/arm64` image. Nothing is compiled in Docker, so there is no QEMU step. Pushed to Docker Hub as `locci/proxy:<version>`.
+
+**Release job** uploads the archives, their `.sha256` files and a combined `checksums.sha256` to `s3.locci.cloud` at `proxy/releases/<tag>/` (same `rc` client and layout as locci-functions; `checksums.sha256` goes last and marks the upload complete, so re-runs never overwrite a published release), then attaches the same files to a GitHub Release with generated notes.
+
+The root `Dockerfile` still builds from source for local use (`just docker-build`, compose).
+
+To reproduce a Linux release build locally (macOS or Linux): `cargo zigbuild --release --locked --target x86_64-unknown-linux-musl` (needs `zig` and `cargo-zigbuild`).
 
 ### Required secrets
 
@@ -567,6 +629,8 @@ Triggered by a version tag (`v*`) or manually via `workflow_dispatch`.
 |---|---|
 | `DOCKERHUB_USERNAME` | Docker Hub username |
 | `DOCKERHUB_TOKEN` | Docker Hub access token (not password) |
+| `LOCCI_S3_URL` | `rc` host for s3.locci.cloud, credentials included (same secret as locci-functions) |
+| `LOCCI_S3_BUCKET` | Bucket the release files go to |
 
 `GITHUB_TOKEN` is provided automatically by GitHub Actions for creating releases.
 

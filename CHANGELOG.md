@@ -9,7 +9,22 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+---
+
+## [0.2.0] - 2026-12-27
+
+### Breaking
+- Control API is read-only: `POST /api/v1/routes`, `DELETE /api/v1/routes/:name` and the upstream endpoints are gone. The yaml file is the only source of state; change it and send `SIGHUP`.
+- The proxy refuses to start when `control_api.bind_address` is not loopback and `api_key` is unset.
+- Routes now enforce `methods`: requests with other methods get `405` where they were forwarded before.
+- Upstreams with `tls: true` are now reached over verified TLS (they were silently plain HTTP); set `sni` when servers are IPs.
+- Release assets are `.tar.gz` archives with `.sha256` files instead of bare binaries; Linux binaries are static musl builds.
+
 ### Added
+- TASK-009: Hot reload: `SIGHUP` reloads upstreams, `load_balancer` and `api_gateway` from the config file, validated and swapped atomically via `ArcSwap` without dropping connections (invalid configs are logged and ignored; unchanged upstream pools keep their health state); control API is read-only (removed the route and upstream mutation stubs) so the yaml stays the only source of state
+- TASK-005: Middleware engine: per-route `rate_limit` (token bucket per `key_header` or client IP, 429), `auth` (HS256 JWT bearer tokens, `excluded_paths`, 401) and `cors` (allowed-origin headers, 204 preflight); runs in `request_filter` in route order; unknown or unconfigured middleware names fail at startup
+- TASK-010: Connection pool config: `server.connection_pool` with `max_idle` (Pingora `upstream_keepalive_pool_size`), `idle_timeout_secs` and `connect_timeout_secs`, applied to upstream peers in both lb and gateway modes
+- TASK-006: TLS termination at the listener: `server.tls` now binds an HTTPS listener (Pingora `rustls` backend) in both modes; startup fails with a clear error if the cert or key file is missing; `just certs` makes a self-signed cert for local testing
 - TASK-012: Go bench upstreams — `examples/go/lb-upstream.go` and `examples/go/gateway-upstream.go`; multi-threaded stdlib servers serving the same JSON shape as json-server fixtures, eliminating the Node.js single-thread ceiling from benchmark results
 - TASK-012: Expanded justfile — Docker/compose recipes (`docker-build`, `docker-run`, `docker-run-lb`, `docker-run-gateway`, `compose-up`, `compose-down`, etc.); Go bench recipes (`servers-lb-go`, `bench-lb-go`, `bench-gateway-go`, `bench-go`, `bench-gateway-go-full`); all bench recipes now self-contained (build → start servers → start proxy → benchmark → cleanup)
 - TASK-007: Prometheus metrics — `locci_requests_total`, `locci_request_duration_seconds`, `locci_upstream_health`, `locci_errors_total`; Grafana monitoring stack in `monitoring/`; `just monitor` to start ([#17](https://github.com/MikeTeddyOmondi/locci-proxy/pull/17))
@@ -18,27 +33,20 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - TASK-001: Gateway upstream load balancing — each upstream group in `api_gateway` now gets its own `LoadBalancer<RoundRobin>` with health-check background task; `upstream_peer` calls `lb.select()` instead of `servers.first()` ([#14](https://github.com/MikeTeddyOmondi/locci-proxy/pull/14))
 
 ### Fixed
+- TASK-016: Control API hardening: refuses to start on a non-loopback address without `api_key`; warns on keys under 32 characters; binds at startup and exits if the port is taken (was a silent thread panic); constant-time key comparison; SIGHUP handler installed before serving so an early SIGHUP cannot kill the process
+- TASK-015: Rate limiter memory is bounded: buckets that have refilled to capacity are swept at most once a minute; known keys no longer allocate per request; for comma-separated `key_header` values (`X-Forwarded-For`) the last entry is used so clients cannot rotate it
+- TASK-014: Upstream `tls: true` and `sni` are honoured: peers connect over verified TLS with SNI (default: host of the first server) and send it as `Host`; previously all upstream traffic was plain HTTP
+- TASK-013: Route `methods` are enforced: routes match on path and method, `405` with `Allow` when only the method is wrong; the matched route is resolved once per request instead of three regex scans
+- TASK-013: Gateway mode no longer drops the query string when forwarding (`/users?page=2` reached the upstream as `/users`)
 - TASK-012: Absolute-form URI forwarding — proxy was passing `GET http://host/path HTTP/1.1` verbatim to upstreams (origin form `GET /path` required); caused 100% HTTP 404 on all bench and rewrk traffic in both lb and gateway modes
 - TASK-012: Wire `workers` config to Pingora `ServerConf::threads` — field was parsed but `Server::new(None)` discarded it, leaving every deployment silently running on a single proxy thread
 - TASK-004: Pre-compile strip-prefix regex at startup — eliminates runtime `unwrap()` on the hot path ([#12](https://github.com/MikeTeddyOmondi/locci-proxy/pull/12))
 - TASK-008: Health check background task now registered with Pingora server — checks were configured but never ran ([#13](https://github.com/MikeTeddyOmondi/locci-proxy/pull/13))
 
 ### Changed
+- Release: Linux binaries are static musl builds via `cargo zigbuild` (no Docker, no emulation) with mimalloc as the allocator; the Docker image copies those binaries into `distroless/static` (no QEMU); assets are `.tar.gz` + `.sha256`; releases are mirrored to s3.locci.cloud under `proxy/releases/<tag>/`; CI runs on every PR, including stacked ones
 - TASK-012: Release profile optimisations — `opt-level=3`, `lto=thin`, `codegen-units=1`, `strip=true`, `panic=abort` added to `Cargo.toml`
 - TASK-012: Relocate example configs — `config-lb.yaml` and `config-gateway.yaml` moved from `examples/json-server/` to `examples/` root
-
-### Planned (see TASKS.md)
-- TASK-001: Load balancing within gateway upstream groups (round-robin + failover)
-- TASK-002: Per-route and global upstream timeout enforcement
-- TASK-003: Control API bearer token authentication + config response redaction
-- TASK-004: Pre-compile strip-prefix regex at startup (remove hot-path unwrap)
-- TASK-005: Middleware engine — rate limiting, JWT auth, CORS
-- TASK-006: TLS termination at the listener
-- TASK-007: Prometheus metrics + Grafana dashboard
-- TASK-008: Health check background task (fix: checks are configured but never run)
-- TASK-009: Hot reload via SIGHUP without dropping connections
-- TASK-010: Connection pool configuration
-- TASK-011: Structured per-request logging with request ID propagation
 
 ---
 

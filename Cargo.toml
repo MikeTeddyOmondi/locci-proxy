@@ -1,11 +1,11 @@
 [package]
 name = "locci-proxy"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 license = "Apache-2.0"
 
 [dependencies]
-pingora = { version = "0.8", features = ["lb"] }
+pingora = { version = "0.8", features = ["lb", "rustls"] }
 pingora-core = "0.8"
 pingora-proxy = "0.8"
 pingora-load-balancing = "0.8"
@@ -28,6 +28,14 @@ regex = "1"
 once_cell = "1"
 uuid = { version = "1", features = ["v4"] }
 prometheus = { version = "0.13", features = ["process"] }
+dashmap = "6"
+jsonwebtoken = { version = "10", default-features = false, features = ["rust_crypto"] }
+arc-swap = "1"
+
+# musl's allocator serialises multi-threaded allocation, which throttles a
+# many-worker proxy; static musl release builds use mimalloc instead.
+[target.'cfg(target_env = "musl")'.dependencies]
+mimalloc = { version = "0.1", default-features = false }
 
 [profile.release]
 opt-level     = 3      # maximum optimisation
