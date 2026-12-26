@@ -3,6 +3,7 @@
 
 use dashmap::DashMap;
 use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
 use crate::config::{ApiGatewayConfig, AuthConfig, CorsConfig, RateLimitConfig};
@@ -75,13 +76,18 @@ impl Middlewares {
 }
 
 /// Per-key token bucket: `burst_size` capacity, refilled at `requests_per_minute`.
+/// Buckets are per process (no shared store), so N instances allow N times the limit.
 pub struct RateLimiter {
     capacity: f64,
     per_sec: f64,
     pub key_header: Option<String>,
-    // shortcut: buckets are never evicted, so memory grows with distinct keys; add a periodic sweep if keys are unbounded.
     buckets: DashMap<String, (f64, Instant)>,
+    epoch: Instant,
+    /// Seconds after `epoch` when the next sweep of full buckets is due.
+    next_sweep: AtomicU64,
 }
+
+const SWEEP_EVERY_SECS: u64 = 60;
 
 impl RateLimiter {
     pub fn new(cfg: &RateLimitConfig) -> Self {
@@ -90,6 +96,8 @@ impl RateLimiter {
             per_sec: cfg.requests_per_minute as f64 / 60.0,
             key_header: cfg.key_header.clone(),
             buckets: DashMap::new(),
+            epoch: Instant::now(),
+            next_sweep: AtomicU64::new(SWEEP_EVERY_SECS),
         }
     }
 
@@ -98,17 +106,59 @@ impl RateLimiter {
     }
 
     fn allow_at(&self, key: &str, now: Instant) -> bool {
+        self.maybe_sweep(now);
+        // Look up first so known keys cost no allocation.
+        if let Some(mut b) = self.buckets.get_mut(key) {
+            return self.take(&mut b, now);
+        }
         let mut b = self
             .buckets
             .entry(key.to_owned())
             .or_insert((self.capacity, now));
-        let (tokens, last) = *b;
-        let tokens = (tokens + now.saturating_duration_since(last).as_secs_f64() * self.per_sec)
-            .min(self.capacity);
+        self.take(&mut b, now)
+    }
+
+    fn refill(&self, (tokens, last): (f64, Instant), now: Instant) -> f64 {
+        (tokens + now.saturating_duration_since(last).as_secs_f64() * self.per_sec)
+            .min(self.capacity)
+    }
+
+    fn take(&self, b: &mut (f64, Instant), now: Instant) -> bool {
+        let tokens = self.refill(*b, now);
         let ok = tokens >= 1.0;
         *b = (if ok { tokens - 1.0 } else { tokens }, now);
         ok
     }
+
+    /// At most once per interval, one caller drops buckets that have refilled to capacity.
+    /// A full bucket behaves exactly like a missing one, so this changes no outcome and
+    /// keeps memory bounded by recently active keys.
+    fn maybe_sweep(&self, now: Instant) {
+        let secs = now.saturating_duration_since(self.epoch).as_secs();
+        let due = self.next_sweep.load(Ordering::Relaxed);
+        if secs < due
+            || self
+                .next_sweep
+                .compare_exchange(
+                    due,
+                    secs + SWEEP_EVERY_SECS,
+                    Ordering::Relaxed,
+                    Ordering::Relaxed,
+                )
+                .is_err()
+        {
+            return;
+        }
+        self.buckets
+            .retain(|_, b| self.refill(*b, now) < self.capacity);
+    }
+}
+
+/// Last comma-separated entry, trimmed. For `X-Forwarded-For` that is the address the
+/// nearest proxy appended, which clients cannot choose.
+pub fn last_entry(value: &str) -> Option<&str> {
+    let last = value.rsplit(',').next()?.trim();
+    (!last.is_empty()).then_some(last)
 }
 
 /// HS256 bearer-token check. Tokens must carry a valid `exp`.
@@ -165,13 +215,42 @@ mod tests {
     use std::time::Duration;
 
     #[test]
+    fn rate_limiter_evicts_only_full_buckets() {
+        let rl = RateLimiter::new(&RateLimitConfig {
+            requests_per_minute: 60,
+            burst_size: Some(10),
+            key_header: None,
+        });
+        let t0 = rl.epoch;
+        assert!(rl.allow_at("idle", t0));
+        for _ in 0..10 {
+            rl.allow_at("busy", t0 + Duration::from_secs(55));
+        }
+        // At 61s: "idle" refilled to 10 (full), "busy" has ~6 of 10 tokens.
+        assert!(rl.allow_at("new", t0 + Duration::from_secs(61)));
+        assert!(rl.buckets.get("idle").is_none(), "full bucket swept");
+        assert!(rl.buckets.get("busy").is_some(), "partial bucket kept");
+        assert!(
+            rl.allow_at("idle", t0 + Duration::from_secs(61)),
+            "swept key starts full"
+        );
+    }
+
+    #[test]
+    fn last_entry_takes_nearest_hop() {
+        assert_eq!(last_entry("1.1.1.1, 2.2.2.2 , 3.3.3.3 "), Some("3.3.3.3"));
+        assert_eq!(last_entry("key-abc"), Some("key-abc"));
+        assert_eq!(last_entry("1.1.1.1, "), None);
+    }
+
+    #[test]
     fn rate_limiter_bursts_then_refills() {
         let rl = RateLimiter::new(&RateLimitConfig {
             requests_per_minute: 60,
             burst_size: Some(2),
             key_header: None,
         });
-        let t0 = Instant::now();
+        let t0 = rl.epoch;
         assert!(rl.allow_at("a", t0));
         assert!(rl.allow_at("a", t0));
         assert!(!rl.allow_at("a", t0));

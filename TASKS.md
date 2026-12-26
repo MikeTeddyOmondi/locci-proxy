@@ -248,5 +248,5 @@ Benchmarks produced 100% HTTP 404 responses; proxy worker count was silently ign
 | TASK-012 | `chore/optimisations` | Open |
 | TASK-013 | `fix/route-methods` | Done |
 | TASK-014 | `fix/upstream-tls` | Done |
-| TASK-015 | `fix/rate-limit-hardening` | Open |
+| TASK-015 | `fix/rate-limit-hardening` | Done |
 | TASK-016 | `fix/control-api-hardening` | Open |

@@ -355,7 +355,7 @@ api_gateway:
     rate_limiting:
       requests_per_minute: 1000   # refill rate
       burst_size: 100             # bucket size (default: requests_per_minute)
-      key_header: X-API-Key       # per-key buckets; falls back to client IP
+      key_header: X-Real-IP       # bucket key; falls back to the connection's IP
 
     authentication:
       jwt_secret: "your-secret"   # HS256; tokens must have a valid exp claim
@@ -367,7 +367,14 @@ api_gateway:
       allowed_headers: [Authorization, Content-Type]
 ```
 
-Rate limit buckets live in memory per proxy process and are not shared between instances.
+Rate limiting is per instance by design: there is no shared store, so instances scale out with nothing to coordinate. With N instances behind a load balancer the effective limit is N times the configured one; divide by the instance count if you need a global figure.
+
+Choosing `key_header`:
+- Behind a load balancer, the connection's IP is the balancer's, so set `key_header` to a header your edge sets or overwrites (`X-Real-IP`, `CF-Connecting-IP`).
+- For a comma-separated header such as `X-Forwarded-For`, the **last** entry is used: the one the nearest proxy appended, which clients cannot choose.
+- Keying on an API key header only limits honest clients unless the key is also checked (for example by `auth` on the same route); otherwise a client can send a new value each time.
+
+Idle buckets are dropped once they have fully refilled (checked at most once a minute), so memory tracks recently active clients only.
 
 ---
 

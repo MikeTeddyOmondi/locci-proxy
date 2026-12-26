@@ -15,7 +15,7 @@ use crate::errors::{ProxyError, ProxyResult};
 use crate::metrics;
 use crate::services::Pool;
 use crate::services::lb::build_lb;
-use crate::services::middleware::{Kind, Middlewares, cors_origin};
+use crate::services::middleware::{Kind, Middlewares, cors_origin, last_entry};
 
 /// Everything a request needs, rebuilt and swapped as a whole on reload.
 pub struct GatewayState {
@@ -213,6 +213,7 @@ impl ProxyHttp for GatewayProxy {
                         .key_header
                         .as_deref()
                         .and_then(|h| header(session, h))
+                        .and_then(|v| last_entry(&v).map(str::to_owned))
                         .or_else(|| {
                             session
                                 .client_addr()
