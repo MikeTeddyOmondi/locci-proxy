@@ -25,6 +25,7 @@ pub struct LbProxy {
     lb: Arc<LoadBalancer<RoundRobin>>,
     upstream_name: String,
     connect_timeout: Option<Duration>,
+    idle_timeout: Option<Duration>,
     read_timeout: Option<Duration>,
 }
 
@@ -64,6 +65,7 @@ impl ProxyHttp for LbProxy {
         ctx.server = backend.addr.to_string();
         let mut peer = HttpPeer::new(backend, false, String::new());
         peer.options.connection_timeout = self.connect_timeout;
+        peer.options.idle_timeout = self.idle_timeout;
         peer.options.read_timeout = self.read_timeout;
         Ok(Box::new(peer))
     }
@@ -230,10 +232,8 @@ pub fn add_lb_service(server: &mut Server, config: &UnifiedConfig) -> ProxyResul
     let proxy = LbProxy {
         lb: lb_arc,
         upstream_name: lb_cfg.upstream.clone(),
-        connect_timeout: config
-            .server
-            .upstream_connect_timeout_secs
-            .map(Duration::from_secs),
+        connect_timeout: config.server.connect_timeout(),
+            idle_timeout: config.server.idle_timeout(),
         read_timeout: config
             .server
             .upstream_read_timeout_secs

@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::time::Duration;
 
 use crate::errors::{ProxyError, ProxyResult};
 
@@ -45,6 +46,35 @@ pub struct ServerConfig {
     /// Overridden per route by `RouteConfig.timeout_secs` in api_gateway mode.
     /// Default: no timeout.
     pub upstream_read_timeout_secs: Option<u64>,
+    pub connection_pool: Option<ConnectionPoolConfig>,
+}
+
+/// Upstream connection pool settings, shared by both modes.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ConnectionPoolConfig {
+    /// Idle keepalive connections kept per worker. Pingora default: 128.
+    pub max_idle: Option<usize>,
+    /// Seconds an idle pooled connection is kept before being closed. Default: no limit.
+    pub idle_timeout_secs: Option<u64>,
+    /// Takes precedence over `server.upstream_connect_timeout_secs` when set.
+    pub connect_timeout_secs: Option<u64>,
+}
+
+impl ServerConfig {
+    pub fn connect_timeout(&self) -> Option<Duration> {
+        self.connection_pool
+            .as_ref()
+            .and_then(|p| p.connect_timeout_secs)
+            .or(self.upstream_connect_timeout_secs)
+            .map(Duration::from_secs)
+    }
+
+    pub fn idle_timeout(&self) -> Option<Duration> {
+        self.connection_pool
+            .as_ref()
+            .and_then(|p| p.idle_timeout_secs)
+            .map(Duration::from_secs)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

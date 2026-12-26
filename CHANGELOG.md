@@ -10,6 +10,7 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Added
+- TASK-010: Connection pool config: `server.connection_pool` with `max_idle` (Pingora `upstream_keepalive_pool_size`), `idle_timeout_secs` and `connect_timeout_secs`, applied to upstream peers in both lb and gateway modes
 - TASK-012: Go bench upstreams — `examples/go/lb-upstream.go` and `examples/go/gateway-upstream.go`; multi-threaded stdlib servers serving the same JSON shape as json-server fixtures, eliminating the Node.js single-thread ceiling from benchmark results
 - TASK-012: Expanded justfile — Docker/compose recipes (`docker-build`, `docker-run`, `docker-run-lb`, `docker-run-gateway`, `compose-up`, `compose-down`, etc.); Go bench recipes (`servers-lb-go`, `bench-lb-go`, `bench-gateway-go`, `bench-go`, `bench-gateway-go-full`); all bench recipes now self-contained (build → start servers → start proxy → benchmark → cleanup)
 - TASK-007: Prometheus metrics — `locci_requests_total`, `locci_request_duration_seconds`, `locci_upstream_health`, `locci_errors_total`; Grafana monitoring stack in `monitoring/`; `just monitor` to start ([#17](https://github.com/MikeTeddyOmondi/locci-proxy/pull/17))

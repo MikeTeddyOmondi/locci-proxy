@@ -69,6 +69,9 @@ fn main() -> ProxyResult<()> {
         if let Some(w) = config.server.workers {
             server_conf.threads = w;
         }
+        if let Some(n) = config.server.connection_pool.as_ref().and_then(|p| p.max_idle) {
+            server_conf.upstream_keepalive_pool_size = n;
+        }
         server_conf
     };
     let mut server =

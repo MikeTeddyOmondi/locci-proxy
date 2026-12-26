@@ -5,6 +5,9 @@ server:
   workers: 4
   upstream_connect_timeout_secs: 10   # seconds to wait for TCP connect to upstream
   upstream_read_timeout_secs: 30      # global read timeout (overridden per route by timeout_secs)
+  connection_pool:
+    max_idle: 128
+    idle_timeout_secs: 60
 
 logging:
   level: debug   # trace | debug | info | warn | error  (overridden by RUST_LOG env var)

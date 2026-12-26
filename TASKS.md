@@ -243,6 +243,6 @@ Benchmarks produced 100% HTTP 404 responses; proxy worker count was silently ign
 | TASK-007 | `feat/prometheus-metrics` | Done (PR #17) |
 | TASK-008 | `fix/health-check-task` | Done (PR #13) |
 | TASK-009 | `feat/hot-reload` | Open |
-| TASK-010 | `feat/connection-pool-config` | Open |
+| TASK-010 | `feat/connection-pool-config` | Done |
 | TASK-011 | `feat/structured-logging` | Done (PR #18) |
 | TASK-012 | `chore/optimisations` | Open |
