@@ -9,6 +9,17 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+---
+
+## [0.2.0] - 2026-12-27
+
+### Breaking
+- Control API is read-only: `POST /api/v1/routes`, `DELETE /api/v1/routes/:name` and the upstream endpoints are gone. The yaml file is the only source of state; change it and send `SIGHUP`.
+- The proxy refuses to start when `control_api.bind_address` is not loopback and `api_key` is unset.
+- Routes now enforce `methods`: requests with other methods get `405` where they were forwarded before.
+- Upstreams with `tls: true` are now reached over verified TLS (they were silently plain HTTP); set `sni` when servers are IPs.
+- Release assets are `.tar.gz` archives with `.sha256` files instead of bare binaries; Linux binaries are static musl builds.
+
 ### Added
 - TASK-009: Hot reload: `SIGHUP` reloads upstreams, `load_balancer` and `api_gateway` from the config file, validated and swapped atomically via `ArcSwap` without dropping connections (invalid configs are logged and ignored; unchanged upstream pools keep their health state); control API is read-only (removed the route and upstream mutation stubs) so the yaml stays the only source of state
 - TASK-005: Middleware engine: per-route `rate_limit` (token bucket per `key_header` or client IP, 429), `auth` (HS256 JWT bearer tokens, `excluded_paths`, 401) and `cors` (allowed-origin headers, 204 preflight); runs in `request_filter` in route order; unknown or unconfigured middleware names fail at startup
@@ -36,19 +47,6 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Release: Linux binaries are static musl builds via `cargo zigbuild` (no Docker, no emulation) with mimalloc as the allocator; the Docker image copies those binaries into `distroless/static` (no QEMU); assets are `.tar.gz` + `.sha256`; releases are mirrored to s3.locci.cloud under `proxy/releases/<tag>/`; CI runs on every PR, including stacked ones
 - TASK-012: Release profile optimisations — `opt-level=3`, `lto=thin`, `codegen-units=1`, `strip=true`, `panic=abort` added to `Cargo.toml`
 - TASK-012: Relocate example configs — `config-lb.yaml` and `config-gateway.yaml` moved from `examples/json-server/` to `examples/` root
-
-### Planned (see TASKS.md)
-- TASK-001: Load balancing within gateway upstream groups (round-robin + failover)
-- TASK-002: Per-route and global upstream timeout enforcement
-- TASK-003: Control API bearer token authentication + config response redaction
-- TASK-004: Pre-compile strip-prefix regex at startup (remove hot-path unwrap)
-- TASK-005: Middleware engine — rate limiting, JWT auth, CORS
-- TASK-006: TLS termination at the listener
-- TASK-007: Prometheus metrics + Grafana dashboard
-- TASK-008: Health check background task (fix: checks are configured but never run)
-- TASK-009: Hot reload via SIGHUP without dropping connections
-- TASK-010: Connection pool configuration
-- TASK-011: Structured per-request logging with request ID propagation
 
 ---
 
