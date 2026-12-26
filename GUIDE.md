@@ -231,6 +231,20 @@ upstreams:
     sni: "backend.internal"
 ```
 
+### TLS termination
+
+Set `server.tls` to serve HTTPS on `bind_address` instead of plain HTTP. The proxy refuses to start if either file is missing.
+
+```yaml
+server:
+  bind_address: "0.0.0.0:8443"
+  tls:
+    cert_path: ./certs/cert.pem
+    key_path:  ./certs/key.pem
+```
+
+For local testing, `just certs` writes a self-signed cert for `localhost` to `certs/`. Test with `curl -k https://localhost:8443/`.
+
 ---
 
 ## 6. Load balancer mode
@@ -481,7 +495,7 @@ docker run \
 
 ### Docker Compose
 
-The included `compose.yaml` runs locci-proxy alongside Traefik for TLS termination and automatic Let's Encrypt certificates.
+The included `compose.yaml` runs locci-proxy alongside Traefik for TLS termination and automatic Let's Encrypt certificates. Without Traefik, let locci-proxy terminate TLS itself: set `server.tls` and mount the cert directory (see the comment in `compose.yaml`).
 
 Required environment variables:
 

@@ -239,7 +239,7 @@ Benchmarks produced 100% HTTP 404 responses; proxy worker count was silently ign
 | TASK-003 | `feat/control-api-auth` | Done (PR #16) |
 | TASK-004 | `fix/strip-prefix-unwrap` | Done (PR #12) |
 | TASK-005 | `feat/middleware-engine` | Done |
-| TASK-006 | `feat/tls-termination` | Open |
+| TASK-006 | `feat/tls-termination` | Done |
 | TASK-007 | `feat/prometheus-metrics` | Done (PR #17) |
 | TASK-008 | `fix/health-check-task` | Done (PR #13) |
 | TASK-009 | `feat/hot-reload` | Open |

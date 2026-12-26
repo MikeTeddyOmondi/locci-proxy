@@ -381,8 +381,13 @@ pub fn add_gateway_service(server: &mut Server, config: &UnifiedConfig) -> Proxy
     let proxy = GatewayProxy::new(config, upstreams)?;
     let addr = &config.server.bind_address;
     let mut svc = http_proxy_service(&server.configuration, proxy);
-    svc.add_tcp(addr);
+    super::add_listener(&mut svc, &config.server)?;
     server.add_service(svc);
-    tracing::info!("API gateway listening on {addr}");
+    let scheme = if config.server.tls.is_some() {
+        "https"
+    } else {
+        "http"
+    };
+    tracing::info!("API gateway listening on {scheme}://{addr}");
     Ok(())
 }

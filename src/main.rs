@@ -85,9 +85,13 @@ fn main() -> ProxyResult<()> {
 
     let manager = Arc::new(ServiceManager::new(config.clone()));
 
-    match config.mode {
-        OperationMode::LoadBalancer => services::lb::add_lb_service(&mut server, &config)?,
-        OperationMode::ApiGateway => services::gateway::add_gateway_service(&mut server, &config)?,
+    let setup = match config.mode {
+        OperationMode::LoadBalancer => services::lb::add_lb_service(&mut server, &config),
+        OperationMode::ApiGateway => services::gateway::add_gateway_service(&mut server, &config),
+    };
+    if let Err(e) = setup {
+        eprintln!("error: {e}");
+        std::process::exit(1);
     }
 
     // Control API runs on its own tokio runtime in a background thread.

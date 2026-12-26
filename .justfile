@@ -55,6 +55,13 @@ run-gateway: build
 run-lb: build
     ./target/debug/locci-proxy --config examples/config-lb.yaml
 
+# Generate a self-signed cert for local TLS testing (certs/cert.pem, certs/key.pem)
+certs:
+    mkdir -p certs
+    openssl req -x509 -newkey rsa:2048 -nodes -days 365 -subj "/CN=localhost" \
+        -addext "subjectAltName=DNS:localhost,IP:127.0.0.1" \
+        -keyout certs/key.pem -out certs/cert.pem
+
 # Kill any running locci-proxy instance (by name and by port)
 kill:
     #!/usr/bin/env bash

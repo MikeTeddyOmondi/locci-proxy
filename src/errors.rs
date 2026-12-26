@@ -54,6 +54,12 @@ pub enum ProxyError {
         reason: String,
     },
 
+    #[error("TLS {kind} file '{path}' not found")]
+    TlsFileMissing { kind: &'static str, path: String },
+
+    #[error("could not start TLS listener on '{addr}': {reason}")]
+    TlsListener { addr: String, reason: String },
+
     // ── Request-time (used for message text in pingora Error::new_str) ────────
     #[error("upstream group '{name}' not found")]
     UpstreamNotFound { name: String },
