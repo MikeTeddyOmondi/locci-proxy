@@ -5,7 +5,7 @@ edition = "2024"
 license = "Apache-2.0"
 
 [dependencies]
-pingora = { version = "0.8", features = ["lb"] }
+pingora = { version = "0.8", features = ["lb", "rustls"] }
 pingora-core = "0.8"
 pingora-proxy = "0.8"
 pingora-load-balancing = "0.8"

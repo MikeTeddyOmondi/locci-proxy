@@ -242,8 +242,9 @@ pub fn add_lb_service(server: &mut Server, config: &UnifiedConfig) -> ProxyResul
 
     let addr = &config.server.bind_address;
     let mut svc = http_proxy_service(&server.configuration, proxy);
-    svc.add_tcp(addr);
+    super::add_listener(&mut svc, &config.server)?;
     server.add_service(svc);
-    tracing::info!("Load balancer listening on {addr}");
+    let scheme = if config.server.tls.is_some() { "https" } else { "http" };
+    tracing::info!("Load balancer listening on {scheme}://{addr}");
     Ok(())
 }

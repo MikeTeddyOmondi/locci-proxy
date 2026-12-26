@@ -15,6 +15,9 @@ services:
       # Mount your config.yaml — set mode, upstreams, routes here
       # - ./config-lb.yaml:/app/config.yaml:ro
       - ./config.yaml:/app/config.yaml:ro
+      # Without Traefik: set server.tls in config.yaml (cert_path: /app/certs/cert.pem,
+      # key_path: /app/certs/key.pem), mount the certs and drop the traefik labels.
+      # - ./certs:/app/certs:ro
     environment:
       - RUST_LOG=${RUST_LOG:-info}
     networks:
