@@ -159,9 +159,11 @@ Pre-built binaries and Docker images are published automatically on version tags
 
 | Platform | Binary |
 |---|---|
-| Linux x64 | `locci-proxy-linux-amd64` |
-| Linux ARM64 | `locci-proxy-linux-arm64` |
-| macOS Apple Silicon | `locci-proxy-darwin-arm64` |
+| Linux x64 (static, musl) | `locci-proxy-linux-amd64.tar.gz` |
+| Linux ARM64 (static, musl) | `locci-proxy-linux-arm64.tar.gz` |
+| macOS Apple Silicon | `locci-proxy-darwin-arm64.tar.gz` |
+
+Each archive has a `.sha256` next to it. The Linux binaries are statically linked, so they run on any distribution.
 
 ```bash
 docker pull locci/proxy:1.0.0

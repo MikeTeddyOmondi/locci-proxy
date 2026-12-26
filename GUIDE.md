@@ -58,13 +58,16 @@ Download from the GitHub releases page. Binaries are provided for:
 
 | Platform | File |
 |---|---|
-| Linux x64 | `locci-proxy-linux-amd64` |
-| Linux ARM64 | `locci-proxy-linux-arm64` |
-| macOS Apple Silicon | `locci-proxy-darwin-arm64` |
+| Linux x64 (static, musl) | `locci-proxy-linux-amd64.tar.gz` |
+| Linux ARM64 (static, musl) | `locci-proxy-linux-arm64.tar.gz` |
+| macOS Apple Silicon | `locci-proxy-darwin-arm64.tar.gz` |
+
+Each archive has a `.sha256` next to it. The Linux binaries are statically linked, so they run on any distribution.
 
 ```bash
-chmod +x locci-proxy-linux-amd64
-./locci-proxy-linux-amd64 --config config.yaml
+shasum -a 256 -c locci-proxy-linux-amd64.tar.gz.sha256
+tar xzf locci-proxy-linux-amd64.tar.gz
+./locci-proxy --config config.yaml
 ```
 
 ### Docker
@@ -539,27 +542,33 @@ just          # shows all available recipes
 
 ### CI workflow (`.github/workflows/ci.yml`)
 
-Runs on every push and pull request to `main`. Steps:
+Runs on every push to `main` and on every pull request, whatever its base branch (so stacked PRs are checked too). Steps:
 
-1. `cargo fmt --check` — fails if code is not formatted
-2. `cargo clippy -- -D warnings` — fails on any lint warning
-3. `cargo test` — runs the test suite
+1. `cargo fmt --all -- --check`: fails if code is not formatted
+2. `cargo clippy --all-targets --all-features -- -D warnings`: fails on any lint warning
+3. `cargo test --all-features`: runs the test suite
 
 ### Release workflow (`.github/workflows/release.yml`)
 
 Triggered by a version tag (`v*`) or manually via `workflow_dispatch`.
 
-**Binary build jobs** run in parallel on platform-native runners:
+**Binary build jobs** run in parallel, with `--locked`, and nothing is emulated:
 
 | Target | Runner | Method |
 |---|---|---|
-| `x86_64-unknown-linux-gnu` | ubuntu-latest | native |
-| `aarch64-unknown-linux-gnu` | ubuntu-latest | `cross` |
+| `x86_64-unknown-linux-musl` | ubuntu-latest | `cargo zigbuild` (zig as the C toolchain) |
+| `aarch64-unknown-linux-musl` | ubuntu-latest | `cargo zigbuild` |
 | `aarch64-apple-darwin` | macos-latest | native |
 
-**Docker build job** uses QEMU + Buildx to produce a multi-platform image (`linux/amd64`, `linux/arm64`) and pushes to Docker Hub as `locci/proxy:<version>`.
+The Linux binaries are static (musl) and use mimalloc as the global allocator, because musl's default allocator serialises multi-threaded allocation. Each binary is packaged as `.tar.gz` with a `.sha256`.
 
-**Release job** downloads all binary artifacts, attaches them to a GitHub Release, and generates the release notes.
+**Docker build job** copies the two Linux binaries into `docker/release.Dockerfile` (`distroless/static`, nonroot) and lets Buildx assemble the `linux/amd64` + `linux/arm64` image. Nothing is compiled in Docker, so there is no QEMU step. Pushed to Docker Hub as `locci/proxy:<version>`.
+
+**Release job** attaches the archives and checksums to a GitHub Release with generated notes.
+
+The root `Dockerfile` still builds from source for local use (`just docker-build`, compose).
+
+To reproduce a Linux release build locally (macOS or Linux): `cargo zigbuild --release --locked --target x86_64-unknown-linux-musl` (needs `zig` and `cargo-zigbuild`).
 
 ### Required secrets
 

@@ -1,6 +1,10 @@
 use std::sync::Arc;
 use tracing::info;
 
+#[cfg(target_env = "musl")]
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 mod api;
 mod config;
 mod errors;

@@ -5,11 +5,6 @@ on:
     tags:
       - 'v*'
   workflow_dispatch:
-    inputs:
-      version:
-        description: 'Version tag (e.g. v1.0.0)'
-        required: false
-        default: ''
 
 permissions:
   contents: write
@@ -24,85 +19,96 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # musl, so the binaries are static: the runtime image does not have to
+          # match the builder's glibc, and the same artifact runs anywhere.
+          # cargo-zigbuild cross-compiles with zig as the C toolchain on the
+          # plain runner: no Docker, no emulation.
           - os: ubuntu-latest
-            target: x86_64-unknown-linux-gnu
-            binary: locci-proxy
+            target: x86_64-unknown-linux-musl
             artifact: locci-proxy-linux-amd64
-
+            use_zig: true
           - os: ubuntu-latest
-            target: aarch64-unknown-linux-gnu
-            binary: locci-proxy
+            target: aarch64-unknown-linux-musl
             artifact: locci-proxy-linux-arm64
-            use_cross: true
-
-          - os: macos-latest      # Apple Silicon (arm64) — runs natively on M-series
-            target: aarch64-apple-darwin  # and via Rosetta 2 on Intel Macs
-            binary: locci-proxy
+            use_zig: true
+          # Native runner, no emulation.
+          - os: macos-latest
+            target: aarch64-apple-darwin
             artifact: locci-proxy-darwin-arm64
 
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
 
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
 
-      - name: Cache
-        uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ matrix.target }}
 
-      - name: Install build dependencies (Linux native)
-        if: matrix.os == 'ubuntu-latest' && !matrix.use_cross
+      - uses: mlugg/setup-zig@v2
+        if: matrix.use_zig
+        with:
+          version: 0.16.0
+
+      - uses: taiki-e/install-action@v2
+        if: matrix.use_zig
+        with:
+          tool: cargo-zigbuild
+
+      # `--locked` so a release builds what the lockfile pins, not whatever
+      # resolves today.
+      - name: Build
         run: |
-          sudo apt-get update
-          sudo apt-get install -y pkg-config libssl-dev cmake build-essential
+          if [ "${{ matrix.use_zig }}" = "true" ]; then
+            cargo zigbuild --release --locked --target ${{ matrix.target }}
+          else
+            cargo build --release --locked --target ${{ matrix.target }}
+          fi
 
-      - name: Install build dependencies (macOS)
-        if: runner.os == 'macOS'
+      - name: Package
         run: |
-          brew install openssl@3 cmake
-          echo "PKG_CONFIG_PATH=$(brew --prefix openssl@3)/lib/pkgconfig" >> $GITHUB_ENV
-          echo "OPENSSL_DIR=$(brew --prefix openssl@3)" >> $GITHUB_ENV
+          mkdir -p dist
+          cp target/${{ matrix.target }}/release/locci-proxy dist/
+          cd dist
+          tar czf ${{ matrix.artifact }}.tar.gz locci-proxy
+          shasum -a 256 ${{ matrix.artifact }}.tar.gz > ${{ matrix.artifact }}.tar.gz.sha256
 
-      - name: Install cross (Linux aarch64)
-        if: matrix.use_cross
-        run: cargo install cross --git https://github.com/cross-rs/cross
-
-      - name: Build (native)
-        if: "!matrix.use_cross"
-        run: cargo build --release --target ${{ matrix.target }}
-
-      - name: Build (cross)
-        if: matrix.use_cross
-        run: cross build --release --target ${{ matrix.target }}
-
-      - name: Rename binary
-        run: |
-          cp target/${{ matrix.target }}/release/${{ matrix.binary }} ${{ matrix.artifact }}
-
-      - name: Upload artifact
-        uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.artifact }}
-          path: ${{ matrix.artifact }}
+          path: |
+            dist/${{ matrix.artifact }}.tar.gz
+            dist/${{ matrix.artifact }}.tar.gz.sha256
 
-  # ── Build & push Docker image ────────────────────────────────────────────────
+  # ── Docker image ─────────────────────────────────────────────────────────────
   docker:
-    name: Docker · docker.io/locci/proxy
+    name: Docker · locci/proxy
     runs-on: ubuntu-latest
+    needs: build
 
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
 
-      - name: Set up QEMU
-        uses: docker/setup-qemu-action@v3
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          # docker/build-push-action uploads a *.dockerbuild build record too,
+          # and merge-multiple pulls it in and then fails to extract it.
+          pattern: locci-proxy-*
+          merge-multiple: true
 
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+      # The image only copies a binary in, so there is nothing to emulate and
+      # no QEMU step: buildx assembles both platforms from the artifacts the
+      # build jobs already produced.
+      - name: Lay the binaries out by docker arch
+        run: |
+          mkdir -p dist/amd64 dist/arm64
+          tar xzf artifacts/locci-proxy-linux-amd64.tar.gz -C dist/amd64
+          tar xzf artifacts/locci-proxy-linux-arm64.tar.gz -C dist/arm64
+          file dist/amd64/locci-proxy dist/arm64/locci-proxy
 
       - name: Login to Docker Hub
         uses: docker/login-action@v3
@@ -125,6 +131,7 @@ jobs:
         uses: docker/build-push-action@v6
         with:
           context: .
+          file: docker/release.Dockerfile
           platforms: linux/amd64,linux/arm64
           push: true
           tags: ${{ steps.meta.outputs.tags }}
@@ -132,86 +139,29 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
-  # ── Create GitHub Release ────────────────────────────────────────────────────
+  # ── GitHub Release ───────────────────────────────────────────────────────────
   release:
     name: Create Release
     needs: [build, docker]
     runs-on: ubuntu-latest
-    # Run as long as the workflow wasn't cancelled — a partial build still produces a release.
-    # Individual failed platform builds won't block the release; missing artifacts are skipped.
-    if: |
-      !cancelled() &&
-      needs.docker.result == 'success' &&
-      (startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch')
 
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
 
-      - name: Get version
-        id: version
-        run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ -n "${{ github.event.inputs.version }}" ]; then
-            echo "version=${{ github.event.inputs.version }}" >> $GITHUB_OUTPUT
-          else
-            echo "version=${GITHUB_REF#refs/tags/}" >> $GITHUB_OUTPUT
-          fi
-
-      - name: Download binary artifacts
-        uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v4
         with:
           path: artifacts
-          pattern: locci-proxy-*   # excludes Docker buildx cache artifacts
-
-      - name: Prepare release assets
-        run: |
-          mkdir -p release
-          for artifact in \
-            artifacts/locci-proxy-linux-amd64/locci-proxy-linux-amd64 \
-            artifacts/locci-proxy-linux-arm64/locci-proxy-linux-arm64 \
-            artifacts/locci-proxy-darwin-arm64/locci-proxy-darwin-arm64; do
-            [ -f "$artifact" ] && cp "$artifact" release/ || echo "skipped (build failed): $artifact"
-          done
-          chmod +x release/*
-          ls -lh release/
+          # docker/build-push-action uploads a *.dockerbuild build record too,
+          # and merge-multiple pulls it in and then fails to extract it.
+          pattern: locci-proxy-*
+          merge-multiple: true
 
       - name: Create Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ steps.version.outputs.version }}
-          name: Release ${{ steps.version.outputs.version }}
-          draft: false
-          prerelease: ${{ contains(steps.version.outputs.version, '-') }}
+          name: Release ${{ github.ref_name }}
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          generate_release_notes: true
           files: |
-            release/locci-proxy-linux-amd64
-            release/locci-proxy-linux-arm64
-            release/locci-proxy-darwin-arm64
-          body: |
-            ## locci-proxy ${{ steps.version.outputs.version }}
-
-            ### Docker
-
-            ```bash
-            docker pull locci/proxy:${{ steps.version.outputs.version }}
-            ```
-
-            ### Binaries
-
-            Download the binary for your platform, make it executable and run it with a config file.
-
-            ```bash
-            chmod +x locci-proxy-*
-            ./locci-proxy-linux-amd64 --config config.yaml
-            ```
-
-            | Platform | Binary |
-            |---|---|
-            | Linux x64 | `locci-proxy-linux-amd64` |
-            | Linux ARM64 | `locci-proxy-linux-arm64` |
-            | macOS Apple Silicon | `locci-proxy-darwin-arm64` |
-
-            ### Config
-
-            See [`config.yaml`](https://github.com/${{ github.repository }}/blob/main/config.yaml) for a full example — set `mode`, `upstreams`, and either `load_balancer` or `api_gateway`.
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+            artifacts/*.tar.gz
+            artifacts/*.sha256
