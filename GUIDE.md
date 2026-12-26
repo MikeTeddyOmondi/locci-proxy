@@ -548,9 +548,12 @@ The Traefik dashboard is available at `:8080` — remove that port mapping in pr
 - [just](https://github.com/casey/just) — task runner (`brew install just`)
 - Bun with json-server — for running the local examples (`bun add -g json-server`)
 
+After cloning, run `just hooks` once to enable the repo's git hooks in `.githooks/`: `pre-commit` rejects em and en dashes in added lines, `commit-msg` rejects AI attribution trailers.
+
 ### Common tasks
 
 ```bash
+just hooks          # enable .githooks (once per clone)
 just build          # cargo build
 just check          # cargo check (fast, no linking)
 just fmt            # cargo fmt
