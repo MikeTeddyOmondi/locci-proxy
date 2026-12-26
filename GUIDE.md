@@ -406,12 +406,8 @@ The control API is a separate HTTP server (axum) that starts on `control_api.bin
 | Method | Path | Description |
 |---|---|---|
 | GET | `/api/v1/status` | Running mode and which service is active |
-| GET | `/api/v1/config` | Live config (after reloads and route edits) as JSON, secrets redacted |
-| GET | `/api/v1/metrics` | Metrics stub (not yet wired to Prometheus) |
-| POST | `/api/v1/routes` | Add or replace a route in memory (gateway mode) |
-| DELETE | `/api/v1/routes/:name` | Remove a route in memory (gateway mode) |
-| POST | `/api/v1/upstreams` | Add an upstream (not implemented) |
-| DELETE | `/api/v1/upstreams/:name/servers/:server` | Remove a server (not implemented) |
+| GET | `/api/v1/config` | Live config (after reloads) as JSON, secrets redacted |
+| GET | `/api/v1/metrics` | Prometheus metrics (text exposition format) |
 
 ### Status response
 
@@ -440,19 +436,7 @@ The new config is validated and swapped in atomically. Open connections are not 
 
 Reloaded: `upstreams`, `load_balancer`, and `api_gateway` (routes and middlewares). Upstream pools whose settings did not change are kept, with their health state. Restart required: `mode`, `server` (bind address, TLS, workers, timeouts, connection pool), `logging`, `control_api`.
 
-Routes can also be changed at runtime through the control API. These changes live in memory only and are replaced by the file on the next `SIGHUP` or restart.
-
-```bash
-curl -X POST localhost:8485/api/v1/routes -H "Authorization: Bearer $KEY" \
-  -H "Content-Type: application/json" \
-  -d '{"name":"orders","path_pattern":"^/orders","methods":["GET"],"upstream":"orders_server","middlewares":[]}'
-# 201 Created, or 400 with {"error": "..."} if the route is invalid
-
-curl -X DELETE localhost:8485/api/v1/routes/orders -H "Authorization: Bearer $KEY"
-# 204 No Content, or 404 if there is no such route
-```
-
-`POST /api/v1/upstreams` and `DELETE /api/v1/upstreams/:name/servers/:server` still return `501`; change upstreams through the file and `SIGHUP`.
+The control API is read-only. The yaml file is the only source of proxy state, so every instance started from the same file behaves the same, with nothing to sync between instances. To change routes or upstreams, edit the file and send `SIGHUP`.
 
 ---
 

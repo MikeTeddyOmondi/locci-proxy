@@ -1,32 +1,25 @@
 use axum::{
     Router,
-    extract::{Path, Request, State},
+    extract::{Request, State},
     http::StatusCode,
     middleware::{self, Next},
     response::{IntoResponse, Json, Response},
-    routing::{delete, get, post},
+    routing::get,
 };
 use serde_json::{Value, json};
 use std::sync::Arc;
 
 use crate::{
-    config::{ControlApiConfig, OperationMode, RouteConfig},
-    errors::{ProxyError, ProxyResult},
+    config::{ControlApiConfig, OperationMode},
     metrics,
     services::ServiceManager,
 };
 
+/// Read-only by design: proxy state comes only from the yaml config (reload with SIGHUP).
 pub async fn start_control_api(manager: Arc<ServiceManager>, cfg: ControlApiConfig) {
     let app = Router::new()
         .route("/api/v1/status", get(get_status))
         .route("/api/v1/config", get(get_config))
-        .route("/api/v1/routes", post(add_route))
-        .route("/api/v1/routes/:name", delete(remove_route))
-        .route("/api/v1/upstreams", post(add_upstream))
-        .route(
-            "/api/v1/upstreams/:name/servers/:server",
-            delete(remove_server),
-        )
         .route("/api/v1/metrics", get(get_metrics))
         // Auth middleware uses the same Arc<ServiceManager> state as the route handlers
         // so it can read control_api.api_key without a separate state type.
@@ -110,77 +103,4 @@ async fn get_metrics() -> axum::response::Response {
         .header("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
         .body(axum::body::Body::from(body))
         .unwrap()
-}
-
-#[derive(serde::Deserialize)]
-struct NewRoute {
-    name: String,
-    #[serde(flatten)]
-    route: RouteConfig,
-}
-
-/// Maps a rejected change to a JSON error; the running config is unchanged.
-fn reload_result(result: ProxyResult<()>, ok: StatusCode) -> Response {
-    match result {
-        Ok(()) => ok.into_response(),
-        Err(e @ ProxyError::RouteNotFound { .. }) => (
-            StatusCode::NOT_FOUND,
-            Json(json!({ "error": e.to_string() })),
-        )
-            .into_response(),
-        Err(e) => (
-            StatusCode::BAD_REQUEST,
-            Json(json!({ "error": e.to_string() })),
-        )
-            .into_response(),
-    }
-}
-
-fn gateway_section(
-    cfg: &mut crate::config::UnifiedConfig,
-) -> ProxyResult<&mut crate::config::ApiGatewayConfig> {
-    cfg.api_gateway
-        .as_mut()
-        .ok_or(ProxyError::MissingConfigSection {
-            mode: "ApiGateway".into(),
-            section: "api_gateway",
-        })
-}
-
-/// Creates or replaces a route in memory. Lost on the next SIGHUP reload or restart.
-async fn add_route(State(mgr): State<Arc<ServiceManager>>, Json(body): Json<NewRoute>) -> Response {
-    let result = mgr.update(|cfg| {
-        gateway_section(cfg)?.routes.insert(body.name, body.route);
-        Ok(())
-    });
-    reload_result(result, StatusCode::CREATED)
-}
-
-/// Removes a route in memory. Lost on the next SIGHUP reload or restart.
-async fn remove_route(
-    State(mgr): State<Arc<ServiceManager>>,
-    Path(name): Path<String>,
-) -> Response {
-    let result = mgr.update(|cfg| {
-        gateway_section(cfg)?
-            .routes
-            .remove(&name)
-            .map(|_| ())
-            .ok_or(ProxyError::RouteNotFound { name })
-    });
-    reload_result(result, StatusCode::NO_CONTENT)
-}
-
-async fn add_upstream(
-    State(_mgr): State<Arc<ServiceManager>>,
-    Json(_body): Json<Value>,
-) -> StatusCode {
-    StatusCode::NOT_IMPLEMENTED
-}
-
-async fn remove_server(
-    State(_mgr): State<Arc<ServiceManager>>,
-    Path((_name, _server)): Path<(String, String)>,
-) -> StatusCode {
-    StatusCode::NOT_IMPLEMENTED
 }

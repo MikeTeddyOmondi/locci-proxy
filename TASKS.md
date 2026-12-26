@@ -172,7 +172,7 @@ Config changes require a process restart. The control API hot-reload endpoints r
 - Install a `SIGHUP` handler using `tokio::signal::unix`
 - On signal: reload the config file from disk, validate it, and atomically swap the active config via `Arc<ArcSwap<UnifiedConfig>>`
 - Rebuild affected services (gateway routes, upstream pools) without dropping existing connections — Pingora supports graceful handoff via `Server::run_once`
-- Implement `POST /api/v1/routes` and `DELETE /api/v1/routes/:name` as in-memory mutations that update the swapped config
+- ~~In-memory route mutation endpoints~~ dropped: the yaml file is the only source of state (horizontal scaling), so the control API is read-only
 - Log a clear message on successful reload and on validation failure (keep old config on error)
 
 ---

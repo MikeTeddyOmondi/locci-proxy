@@ -2,7 +2,7 @@ use arc_swap::ArcSwap;
 use pingora_core::services::listening::Service;
 use pingora_load_balancing::{LoadBalancer, selection::RoundRobin};
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use crate::config::{ServerConfig, UnifiedConfig};
 use crate::errors::{ProxyError, ProxyResult};
@@ -51,8 +51,6 @@ pub enum Proxy {
 pub struct ServiceManager {
     config: ArcSwap<UnifiedConfig>,
     proxy: Proxy,
-    /// Serialises reloads so concurrent edits (SIGHUP, control API) never interleave.
-    lock: Mutex<()>,
 }
 
 impl ServiceManager {
@@ -60,7 +58,6 @@ impl ServiceManager {
         Self {
             config: ArcSwap::from_pointee(config),
             proxy,
-            lock: Mutex::new(()),
         }
     }
 
@@ -68,17 +65,18 @@ impl ServiceManager {
         self.config.load_full()
     }
 
-    /// Applies `edit` to a copy of the live config, rebuilds and validates the proxy
-    /// state, then swaps it in atomically. On any error the running state is untouched.
-    /// In-flight requests keep the snapshot they started with. Call inside a tokio runtime.
-    pub fn update(
-        &self,
-        edit: impl FnOnce(&mut UnifiedConfig) -> ProxyResult<()>,
-    ) -> ProxyResult<()> {
-        let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+    /// Re-reads the yaml at `path`, rebuilds and validates the proxy state, then swaps it
+    /// in atomically. On any error the running state is untouched. In-flight requests keep
+    /// the snapshot they started with. Reloaded: upstreams, `load_balancer`, `api_gateway`.
+    /// `mode`, `server`, `logging` and `control_api` need a restart, so the running values
+    /// are kept. Call from one task at a time, inside a tokio runtime.
+    pub fn reload_from_file(&self, path: &str) -> ProxyResult<()> {
         let old = self.config.load_full();
-        let mut new = (*old).clone();
-        edit(&mut new)?;
+        let mut new = UnifiedConfig::load_from_file(path)?;
+        new.mode = old.mode.clone();
+        new.server = old.server.clone();
+        new.control_api = old.control_api.clone();
+        new.logging = old.logging.clone();
         match &self.proxy {
             Proxy::Gateway(state) => {
                 let gw = new
@@ -109,21 +107,6 @@ impl ServiceManager {
         }
         self.config.store(Arc::new(new));
         Ok(())
-    }
-
-    /// Reloads upstreams, `load_balancer` and `api_gateway` (routes, middlewares) from `path`.
-    /// `mode`, `server`, `logging` and `control_api` need a restart, so the running values are kept.
-    pub fn reload_from_file(&self, path: &str) -> ProxyResult<()> {
-        let file = UnifiedConfig::load_from_file(path)?;
-        self.update(|cfg| {
-            let mut file = file;
-            file.mode = cfg.mode.clone();
-            file.server = cfg.server.clone();
-            file.control_api = cfg.control_api.clone();
-            file.logging = cfg.logging.clone();
-            *cfg = file;
-            Ok(())
-        })
     }
 }
 
