@@ -433,6 +433,10 @@ The control API is a separate HTTP server (axum) that starts on `control_api.bin
 
 Set `api_key` in the config to require `Authorization: Bearer <api_key>` on every control API request. Requests without it get `401`.
 
+- A `bind_address` that is not loopback (`127.0.0.1`, `::1`, `localhost`) **requires** `api_key`; the proxy refuses to start otherwise.
+- A key shorter than 32 characters on a non-loopback address logs a warning. The example configs ship a demo key: replace it before exposing the port.
+- The control port is bound at startup; if it is taken, the proxy exits with an error instead of running without it.
+
 ### Hot reload
 
 Send `SIGHUP` to reload the config file without a restart:

@@ -54,6 +54,16 @@ pub enum ProxyError {
         reason: String,
     },
 
+    #[error("control_api.bind_address '{addr}' is not loopback: set control_api.api_key")]
+    InsecureControlApi { addr: String },
+
+    #[error("could not bind control API on '{addr}': {source}")]
+    ControlApiBind {
+        addr: String,
+        #[source]
+        source: std::io::Error,
+    },
+
     #[error("TLS {kind} file '{path}' not found")]
     TlsFileMissing { kind: &'static str, path: String },
 

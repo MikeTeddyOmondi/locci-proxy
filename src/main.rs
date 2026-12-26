@@ -54,6 +54,18 @@ fn main() -> ProxyResult<()> {
         config.server.bind_address = bind.clone();
     }
 
+    if let Err(e) = config.validate() {
+        eprintln!("error: {e}");
+        std::process::exit(1);
+    }
+    let api = &config.control_api;
+    if api.enabled && !api.is_loopback() && api.key().is_some_and(|k| k.len() < 32) {
+        tracing::warn!(
+            bind = %api.bind_address,
+            "control_api.api_key is shorter than 32 characters on a non-loopback address"
+        );
+    }
+
     info!(
         mode = ?config.mode,
         bind = %config.server.bind_address,
@@ -99,13 +111,25 @@ fn main() -> ProxyResult<()> {
     let manager = Arc::new(ServiceManager::new(config.clone(), proxy));
 
     // SIGHUP reload and the control API share one tokio runtime in a background thread.
+    // The handler and listener are set up here, before serving: an early SIGHUP must not
+    // kill the process, and a busy control port must stop startup.
+    let rt = tokio::runtime::Runtime::new().expect("start tokio runtime");
+    let (mut hup, control) = {
+        let _guard = rt.enter();
+        let hup = signal(SignalKind::hangup()).expect("install SIGHUP handler");
+        let control = config.control_api.enabled.then(|| {
+            api::bind(&config.control_api).unwrap_or_else(|e| {
+                eprintln!("error: {e}");
+                std::process::exit(1);
+            })
+        });
+        (hup, control)
+    };
     let config_path = cli.config.clone();
-    let control_cfg = config.control_api.clone();
     std::thread::spawn(move || {
-        tokio::runtime::Runtime::new().unwrap().block_on(async move {
+        rt.block_on(async move {
             let mgr = manager.clone();
             tokio::spawn(async move {
-                let mut hup = signal(SignalKind::hangup()).expect("install SIGHUP handler");
                 while hup.recv().await.is_some() {
                     match mgr.reload_from_file(&config_path) {
                         Ok(()) => info!(path = %config_path, "config reloaded"),
@@ -113,10 +137,9 @@ fn main() -> ProxyResult<()> {
                     }
                 }
             });
-            if control_cfg.enabled {
-                api::start_control_api(manager, control_cfg).await;
-            } else {
-                std::future::pending::<()>().await;
+            match control {
+                Some(listener) => api::start_control_api(manager, listener).await,
+                None => std::future::pending::<()>().await,
             }
         });
     });

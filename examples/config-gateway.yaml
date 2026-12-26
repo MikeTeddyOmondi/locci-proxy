@@ -69,5 +69,7 @@ api_gateway:
 
 control_api:
   enabled: true
+  # 0.0.0.0 so Docker can reach it; a non-loopback address requires api_key.
+  # Replace this demo key (32+ random characters) before exposing the port.
   bind_address: "0.0.0.0:8485"
   api_key: "admin-key-12345"

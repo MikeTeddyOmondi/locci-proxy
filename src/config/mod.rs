@@ -179,7 +179,38 @@ pub struct ControlApiConfig {
     pub api_key: Option<String>,
 }
 
+impl ControlApiConfig {
+    /// The key, unless unset or empty.
+    pub fn key(&self) -> Option<&str> {
+        self.api_key.as_deref().filter(|k| !k.is_empty())
+    }
+
+    pub fn is_loopback(&self) -> bool {
+        let host = self
+            .bind_address
+            .rsplit_once(':')
+            .map_or(self.bind_address.as_str(), |(h, _)| h)
+            .trim_start_matches('[')
+            .trim_end_matches(']');
+        host == "localhost"
+            || host
+                .parse::<std::net::IpAddr>()
+                .is_ok_and(|ip| ip.is_loopback())
+    }
+}
+
 impl UnifiedConfig {
+    /// Checks that need the whole config, after CLI overrides.
+    pub fn validate(&self) -> ProxyResult<()> {
+        let api = &self.control_api;
+        if api.enabled && !api.is_loopback() && api.key().is_none() {
+            return Err(ProxyError::InsecureControlApi {
+                addr: api.bind_address.clone(),
+            });
+        }
+        Ok(())
+    }
+
     pub fn load_from_file(path: &str) -> ProxyResult<Self> {
         let content = std::fs::read_to_string(path).map_err(|e| ProxyError::ConfigFileRead {
             path: path.to_owned(),
@@ -206,6 +237,28 @@ mod tests {
             sni: sni.map(str::to_owned),
             health_check: None,
         }
+    }
+
+    #[test]
+    fn control_api_needs_key_off_loopback() {
+        let api = |bind: &str, key: Option<&str>| ControlApiConfig {
+            enabled: true,
+            bind_address: bind.into(),
+            api_key: key.map(str::to_owned),
+        };
+        for bind in ["127.0.0.1:8485", "[::1]:8485", "localhost:8485"] {
+            assert!(api(bind, None).is_loopback(), "{bind}");
+        }
+        for bind in [
+            "0.0.0.0:8485",
+            "10.0.0.5:8485",
+            "[::]:8485",
+            "proxy.internal:8485",
+        ] {
+            assert!(!api(bind, None).is_loopback(), "{bind}");
+        }
+        assert_eq!(api("0.0.0.0:1", Some("")).key(), None);
+        assert_eq!(api("0.0.0.0:1", Some("k")).key(), Some("k"));
     }
 
     #[test]

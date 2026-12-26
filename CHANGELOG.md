@@ -22,6 +22,7 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - TASK-001: Gateway upstream load balancing — each upstream group in `api_gateway` now gets its own `LoadBalancer<RoundRobin>` with health-check background task; `upstream_peer` calls `lb.select()` instead of `servers.first()` ([#14](https://github.com/MikeTeddyOmondi/locci-proxy/pull/14))
 
 ### Fixed
+- TASK-016: Control API hardening: refuses to start on a non-loopback address without `api_key`; warns on keys under 32 characters; binds at startup and exits if the port is taken (was a silent thread panic); constant-time key comparison; SIGHUP handler installed before serving so an early SIGHUP cannot kill the process
 - TASK-015: Rate limiter memory is bounded: buckets that have refilled to capacity are swept at most once a minute; known keys no longer allocate per request; for comma-separated `key_header` values (`X-Forwarded-For`) the last entry is used so clients cannot rotate it
 - TASK-014: Upstream `tls: true` and `sni` are honoured: peers connect over verified TLS with SNI (default: host of the first server) and send it as `Host`; previously all upstream traffic was plain HTTP
 - TASK-013: Route `methods` are enforced: routes match on path and method, `405` with `Allow` when only the method is wrong; the matched route is resolved once per request instead of three regex scans
