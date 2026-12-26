@@ -26,6 +26,10 @@ lint:
 test:
     cargo test
 
+# Use the repo's git hooks (no dashes in added lines, no AI attribution in messages)
+hooks:
+    git config core.hooksPath .githooks
+
 # fmt + lint + test in one go
 ci: fmt lint test
 
