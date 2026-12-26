@@ -32,6 +32,11 @@ dashmap = "6"
 jsonwebtoken = { version = "10", default-features = false, features = ["rust_crypto"] }
 arc-swap = "1"
 
+# musl's allocator serialises multi-threaded allocation, which throttles a
+# many-worker proxy; static musl release builds use mimalloc instead.
+[target.'cfg(target_env = "musl")'.dependencies]
+mimalloc = { version = "0.1", default-features = false }
+
 [profile.release]
 opt-level     = 3      # maximum optimisation
 lto           = "thin" # cross-crate inlining without full LTO compile time cost

@@ -33,6 +33,7 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - TASK-008: Health check background task now registered with Pingora server — checks were configured but never ran ([#13](https://github.com/MikeTeddyOmondi/locci-proxy/pull/13))
 
 ### Changed
+- Release: Linux binaries are static musl builds via `cargo zigbuild` (no Docker, no emulation) with mimalloc as the allocator; the Docker image copies those binaries into `distroless/static` (no QEMU); assets are `.tar.gz` + `.sha256`; releases are mirrored to s3.locci.cloud under `proxy/releases/<tag>/`; CI runs on every PR, including stacked ones
 - TASK-012: Release profile optimisations — `opt-level=3`, `lto=thin`, `codegen-units=1`, `strip=true`, `panic=abort` added to `Cargo.toml`
 - TASK-012: Relocate example configs — `config-lb.yaml` and `config-gateway.yaml` moved from `examples/json-server/` to `examples/` root
 
