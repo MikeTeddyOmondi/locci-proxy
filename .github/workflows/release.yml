@@ -156,6 +156,35 @@ jobs:
           pattern: locci-proxy-*
           merge-multiple: true
 
+      - name: Combined checksums
+        run: cat artifacts/*.tar.gz.sha256 > artifacts/checksums.sha256
+
+      # Mirror to storage at proxy/releases/<tag>/, like locci-functions.
+      # A release is immutable: if it is already there, a re-run leaves it alone.
+      - name: Upload to storage
+        env:
+          RC_HOST_locci: ${{ secrets.LOCCI_S3_URL }}
+          BUCKET: ${{ secrets.LOCCI_S3_BUCKET }}
+        run: |
+          set -euo pipefail
+          [ -n "$RC_HOST_locci" ] || { echo "::error::LOCCI_S3_URL secret is not set"; exit 1; }
+          [ -n "$BUCKET" ] || { echo "::error::LOCCI_S3_BUCKET secret is not set"; exit 1; }
+          V=v0.1.38; T=rustfs-cli-linux-amd64-$V.tar.gz
+          (cd "$RUNNER_TEMP" &&
+            curl -fsSLO "https://github.com/rustfs/cli/releases/download/$V/$T" &&
+            curl -fsSLO "https://github.com/rustfs/cli/releases/download/$V/$T.sha256" &&
+            sha256sum -c "$T.sha256" && tar xzf "$T" rc)
+          rc="$RUNNER_TEMP/rc"
+          dest="locci/$BUCKET/proxy/releases/$GITHUB_REF_NAME"
+          if "$rc" stat "$dest/checksums.sha256" >/dev/null 2>&1; then
+            echo "::notice::$dest already published, leaving it as is"; exit 0
+          fi
+          # checksums.sha256 last: its presence marks the release as complete.
+          for f in artifacts/locci-proxy-*; do
+            "$rc" cp --overwrite "$f" "$dest/$(basename "$f")"
+          done
+          "$rc" cp --overwrite --content-type text/plain artifacts/checksums.sha256 "$dest/checksums.sha256"
+
       - name: Create Release
         uses: softprops/action-gh-release@v2
         with:
@@ -165,3 +194,18 @@ jobs:
           files: |
             artifacts/*.tar.gz
             artifacts/*.sha256
+          body: |
+            ## locci-proxy ${{ github.ref_name }}
+
+            ```bash
+            docker pull locci/proxy:${{ github.ref_name }}
+            ```
+
+            | Platform | File |
+            |---|---|
+            | Linux x64 (static) | `locci-proxy-linux-amd64.tar.gz` |
+            | Linux arm64 (static) | `locci-proxy-linux-arm64.tar.gz` |
+            | macOS arm64 | `locci-proxy-darwin-arm64.tar.gz` |
+
+            Also at `https://s3.locci.cloud/locci-cloud/proxy/releases/${{ github.ref_name }}/<file>`.
+            Verify with `shasum -a 256 -c checksums.sha256`.

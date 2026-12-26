@@ -564,7 +564,7 @@ The Linux binaries are static (musl) and use mimalloc as the global allocator, b
 
 **Docker build job** copies the two Linux binaries into `docker/release.Dockerfile` (`distroless/static`, nonroot) and lets Buildx assemble the `linux/amd64` + `linux/arm64` image. Nothing is compiled in Docker, so there is no QEMU step. Pushed to Docker Hub as `locci/proxy:<version>`.
 
-**Release job** attaches the archives and checksums to a GitHub Release with generated notes.
+**Release job** uploads the archives, their `.sha256` files and a combined `checksums.sha256` to `s3.locci.cloud` at `proxy/releases/<tag>/` (same `rc` client and layout as locci-functions; `checksums.sha256` goes last and marks the upload complete, so re-runs never overwrite a published release), then attaches the same files to a GitHub Release with generated notes.
 
 The root `Dockerfile` still builds from source for local use (`just docker-build`, compose).
 
@@ -576,6 +576,8 @@ To reproduce a Linux release build locally (macOS or Linux): `cargo zigbuild --r
 |---|---|
 | `DOCKERHUB_USERNAME` | Docker Hub username |
 | `DOCKERHUB_TOKEN` | Docker Hub access token (not password) |
+| `LOCCI_S3_URL` | `rc` host for s3.locci.cloud, credentials included (same secret as locci-functions) |
+| `LOCCI_S3_BUCKET` | Bucket the release files go to |
 
 `GITHUB_TOKEN` is provided automatically by GitHub Actions for creating releases.
 
