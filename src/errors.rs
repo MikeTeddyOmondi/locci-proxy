@@ -47,6 +47,13 @@ pub enum ProxyError {
     #[error("invalid health-check URI '{uri}': {reason}")]
     InvalidHealthCheckUri { uri: String, reason: String },
 
+    #[error("route '{route}': middleware '{name}': {reason}")]
+    InvalidMiddleware {
+        route: String,
+        name: String,
+        reason: String,
+    },
+
     // ── Request-time (used for message text in pingora Error::new_str) ────────
     #[error("upstream group '{name}' not found")]
     UpstreamNotFound { name: String },

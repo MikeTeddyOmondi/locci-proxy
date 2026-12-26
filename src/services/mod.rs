@@ -2,6 +2,7 @@ use crate::config::UnifiedConfig;
 
 pub mod gateway;
 pub mod lb;
+pub mod middleware;
 
 pub(crate) fn next_request_id() -> String {
     uuid::Uuid::new_v4().to_string()

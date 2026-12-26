@@ -1,7 +1,7 @@
 use async_trait::async_trait;
 use pingora_core::prelude::*;
 use pingora_core::server::Server;
-use pingora_http::RequestHeader;
+use pingora_http::{RequestHeader, ResponseHeader};
 use pingora_load_balancing::{LoadBalancer, selection::RoundRobin};
 use pingora_proxy::{ProxyHttp, Session, http_proxy_service};
 use std::{
@@ -14,6 +14,7 @@ use crate::config::{RouteConfig, UnifiedConfig};
 use crate::errors::{ProxyError, ProxyResult};
 use crate::metrics;
 use crate::services::lb::build_lb;
+use crate::services::middleware::{Kind, Middlewares, cors_origin};
 
 pub struct GatewayProxy {
     // (match_regex, strip_prefix_regex, route)
@@ -27,6 +28,7 @@ pub struct GatewayProxy {
     connect_timeout: Option<Duration>,
     /// Global read timeout fallback — overridden per route by RouteConfig.timeout_secs.
     read_timeout: Option<Duration>,
+    middlewares: Middlewares,
 }
 
 /// Per-request context for the gateway proxy.
@@ -36,6 +38,8 @@ pub struct GatewayCtx {
     pub upstream: String,
     pub request_id: String,
     pub server: String,
+    /// Set by the cors middleware; added to the response in response_filter.
+    pub cors_origin: Option<String>,
 }
 
 impl GatewayProxy {
@@ -89,6 +93,7 @@ impl GatewayProxy {
         routes.sort_by_key(|(b, _, _)| std::cmp::Reverse(b.as_str().len()));
 
         Ok(Self {
+            middlewares: Middlewares::from_config(gw_cfg)?,
             routes,
             upstreams: Arc::new(upstreams),
             connect_timeout: config
@@ -119,7 +124,103 @@ impl ProxyHttp for GatewayProxy {
             upstream: String::new(),
             request_id: super::next_request_id(),
             server: String::new(),
+            cors_origin: None,
         }
+    }
+
+    /// Runs the matched route's middlewares in order. Returns true when a response
+    /// (429, 401 or a 204 preflight) has already been sent.
+    async fn request_filter(&self, session: &mut Session, ctx: &mut Self::CTX) -> Result<bool> {
+        let path = session.req_header().uri.path().to_owned();
+        let Some((_, _, route)) = self.match_route(&path) else {
+            return Ok(false); // upstream_peer answers 404
+        };
+        let header = |s: &Session, name: &str| {
+            s.req_header()
+                .headers
+                .get(name)
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_owned)
+        };
+        for name in &route.middlewares {
+            match Kind::parse(name) {
+                Some(Kind::RateLimit) => {
+                    let Some(rl) = &self.middlewares.rate_limit else {
+                        continue;
+                    };
+                    let key = rl
+                        .key_header
+                        .as_deref()
+                        .and_then(|h| header(session, h))
+                        .or_else(|| {
+                            session
+                                .client_addr()
+                                .and_then(|a| a.as_inet())
+                                .map(|a| a.ip().to_string())
+                        })
+                        .unwrap_or_default();
+                    if !rl.allow(&key) {
+                        metrics::record_error("gateway", "rate_limited");
+                        session.respond_error(429).await?;
+                        return Ok(true);
+                    }
+                }
+                Some(Kind::Auth) => {
+                    // Fail closed: a missing auth config rejects (startup validation should prevent it).
+                    let allowed = self.middlewares.auth.as_ref().is_some_and(|a| {
+                        a.allows(&path, header(session, "authorization").as_deref())
+                    });
+                    if !allowed {
+                        metrics::record_error("gateway", "unauthorized");
+                        session.respond_error(401).await?;
+                        return Ok(true);
+                    }
+                }
+                Some(Kind::Cors) => {
+                    let Some(cors) = &self.middlewares.cors else {
+                        continue;
+                    };
+                    ctx.cors_origin = cors_origin(cors, header(session, "origin").as_deref());
+                    let preflight = session.req_header().method == http::Method::OPTIONS
+                        && session
+                            .req_header()
+                            .headers
+                            .contains_key("access-control-request-method");
+                    if preflight {
+                        let mut resp = ResponseHeader::build(204, Some(4))?;
+                        if let Some(origin) = &ctx.cors_origin {
+                            resp.insert_header("access-control-allow-origin", origin.as_str())?;
+                            resp.insert_header(
+                                "access-control-allow-methods",
+                                cors.allowed_methods.join(", "),
+                            )?;
+                            resp.insert_header(
+                                "access-control-allow-headers",
+                                cors.allowed_headers.join(", "),
+                            )?;
+                            resp.insert_header("vary", "Origin")?;
+                        }
+                        session.write_response_header(Box::new(resp), true).await?;
+                        return Ok(true);
+                    }
+                }
+                None => {} // rejected at startup
+            }
+        }
+        Ok(false)
+    }
+
+    async fn response_filter(
+        &self,
+        _session: &mut Session,
+        upstream_response: &mut ResponseHeader,
+        ctx: &mut Self::CTX,
+    ) -> Result<()> {
+        if let Some(origin) = &ctx.cors_origin {
+            upstream_response.insert_header("access-control-allow-origin", origin.as_str())?;
+            upstream_response.append_header("vary", "Origin")?;
+        }
+        Ok(())
     }
 
     async fn upstream_peer(

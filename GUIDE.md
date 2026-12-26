@@ -314,27 +314,40 @@ A request to `/api/users` becomes `/users` when it reaches the backend. If strip
 
 ### Middlewares
 
-Middleware names can be listed per route and are declared globally under `api_gateway.middlewares`. The middleware system is currently a configuration stub — the fields are parsed and stored but middleware logic is not yet executed at request time.
+Middlewares are configured once under `api_gateway.middlewares` and enabled per route by name. They run in the order listed, before the request is forwarded. A route that names an unknown middleware, or one that is not configured, stops the proxy at startup.
 
-Declared middleware config fields:
+| Route name | Config section | Rejects with |
+|---|---|---|
+| `rate_limit` (or `rate_limiting`) | `rate_limiting` | `429 Too Many Requests` |
+| `auth` (or `authentication`) | `authentication` | `401 Unauthorized` |
+| `cors` | `cors` | answers preflights with `204 No Content` |
 
 ```yaml
 api_gateway:
+  routes:
+    users_api:
+      path_pattern: "^/users"
+      upstream: users_server
+      methods: [GET, POST]
+      middlewares: [cors, rate_limit, auth]   # put cors first so preflights skip auth
+
   middlewares:
     rate_limiting:
-      requests_per_minute: 1000
-      burst_size: 100
-      key_header: X-API-Key
+      requests_per_minute: 1000   # refill rate
+      burst_size: 100             # bucket size (default: requests_per_minute)
+      key_header: X-API-Key       # per-key buckets; falls back to client IP
 
     authentication:
-      jwt_secret: "your-secret"
-      excluded_paths: [/health, /metrics]
+      jwt_secret: "your-secret"   # HS256; tokens must have a valid exp claim
+      excluded_paths: [/health, /metrics]   # exact path or any sub-path
 
     cors:
-      allowed_origins: ["*"]
+      allowed_origins: ["https://app.example.com"]   # or ["*"]
       allowed_methods: [GET, POST, PUT, DELETE]
-      allowed_headers: ["*"]
+      allowed_headers: [Authorization, Content-Type]
 ```
+
+Rate limit buckets live in memory per proxy process and are not shared between instances.
 
 ---
 

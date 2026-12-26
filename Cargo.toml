@@ -28,6 +28,8 @@ regex = "1"
 once_cell = "1"
 uuid = { version = "1", features = ["v4"] }
 prometheus = { version = "0.13", features = ["process"] }
+dashmap = "6"
+jsonwebtoken = { version = "10", default-features = false, features = ["rust_crypto"] }
 
 [profile.release]
 opt-level     = 3      # maximum optimisation
