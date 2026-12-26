@@ -17,16 +17,47 @@ use crate::config::UnifiedConfig;
 use crate::errors::{ProxyError, ProxyResult};
 use crate::metrics;
 
+use arc_swap::ArcSwap;
 #[allow(unused_imports)]
 use http;
 use pingora_http::RequestHeader;
 
-pub struct LbProxy {
-    lb: Arc<LoadBalancer<RoundRobin>>,
-    upstream_name: String,
+use crate::services::Pool;
+
+/// Everything a request needs, rebuilt and swapped as a whole on reload.
+pub struct LbState {
+    pub lb: Pool,
+    pub upstream_name: String,
     connect_timeout: Option<Duration>,
     idle_timeout: Option<Duration>,
     read_timeout: Option<Duration>,
+}
+
+impl LbState {
+    pub fn new(config: &UnifiedConfig, lb: Pool) -> ProxyResult<Self> {
+        let lb_cfg =
+            config
+                .load_balancer
+                .as_ref()
+                .ok_or_else(|| ProxyError::MissingConfigSection {
+                    mode: format!("{:?}", config.mode),
+                    section: "load_balancer",
+                })?;
+        Ok(Self {
+            lb,
+            upstream_name: lb_cfg.upstream.clone(),
+            connect_timeout: config.server.connect_timeout(),
+            idle_timeout: config.server.idle_timeout(),
+            read_timeout: config
+                .server
+                .upstream_read_timeout_secs
+                .map(Duration::from_secs),
+        })
+    }
+}
+
+pub struct LbProxy {
+    state: Arc<ArcSwap<LbState>>,
 }
 
 /// Per-request context for the LB proxy.
@@ -34,6 +65,8 @@ pub struct LbCtx {
     pub start: Instant,
     pub request_id: String,
     pub server: String,
+    /// Snapshot taken when the request starts, so a reload never changes it mid-request.
+    pub state: Arc<LbState>,
 }
 
 #[async_trait]
@@ -44,6 +77,7 @@ impl ProxyHttp for LbProxy {
             start: Instant::now(),
             request_id: super::next_request_id(),
             server: String::new(),
+            state: self.state.load_full(),
         }
     }
 
@@ -52,11 +86,12 @@ impl ProxyHttp for LbProxy {
         _session: &mut Session,
         ctx: &mut Self::CTX,
     ) -> Result<Box<HttpPeer>> {
-        let backend = self.lb.select(b"", 256).ok_or_else(|| {
+        let st = ctx.state.clone();
+        let backend = st.lb.select(b"", 256).ok_or_else(|| {
             Error::explain(
                 InternalError,
                 ProxyError::NoHealthyPeers {
-                    name: self.upstream_name.clone(),
+                    name: st.upstream_name.clone(),
                 }
                 .to_string(),
             )
@@ -64,9 +99,9 @@ impl ProxyHttp for LbProxy {
 
         ctx.server = backend.addr.to_string();
         let mut peer = HttpPeer::new(backend, false, String::new());
-        peer.options.connection_timeout = self.connect_timeout;
-        peer.options.idle_timeout = self.idle_timeout;
-        peer.options.read_timeout = self.read_timeout;
+        peer.options.connection_timeout = st.connect_timeout;
+        peer.options.idle_timeout = st.idle_timeout;
+        peer.options.read_timeout = st.read_timeout;
         Ok(Box::new(peer))
     }
 
@@ -110,7 +145,7 @@ impl ProxyHttp for LbProxy {
                 request_id = %ctx.request_id,
                 path = %path,
                 method = %method,
-                upstream = %self.upstream_name,
+                upstream = %ctx.state.upstream_name,
                 server = %ctx.server,
                 error_type = err.etype().as_str(),
                 "upstream error"
@@ -121,7 +156,7 @@ impl ProxyHttp for LbProxy {
                 request_id = %ctx.request_id,
                 path = %path,
                 method = %method,
-                upstream = %self.upstream_name,
+                upstream = %ctx.state.upstream_name,
                 server = %ctx.server,
                 status = status,
                 duration_ms = duration.as_millis(),
@@ -129,7 +164,7 @@ impl ProxyHttp for LbProxy {
             );
             metrics::record_request(
                 "lb",
-                &self.upstream_name,
+                &ctx.state.upstream_name,
                 &status.to_string(),
                 duration.as_secs_f64(),
             );
@@ -137,14 +172,9 @@ impl ProxyHttp for LbProxy {
     }
 }
 
-/// Build a [`LoadBalancer`] for the named upstream group and register a background
-/// health-check service with the Pingora server. Returns the shared [`Arc`] so the
-/// proxy and the background task operate on the same instance.
-pub(crate) fn build_lb(
-    server: &mut Server,
-    config: &UnifiedConfig,
-    upstream_name: &str,
-) -> ProxyResult<Arc<LoadBalancer<RoundRobin>>> {
+/// Build an unregistered [`LoadBalancer`] for the named upstream group, with its
+/// health check configured. Callers decide who runs the health checks.
+fn new_lb(config: &UnifiedConfig, upstream_name: &str) -> ProxyResult<LoadBalancer<RoundRobin>> {
     let upstream =
         config
             .upstreams
@@ -193,32 +223,63 @@ pub(crate) fn build_lb(
 
         lb.set_health_check(checker);
         lb.health_check_frequency = Some(Duration::from_secs(hc.interval_secs));
+    }
+    Ok(lb)
+}
 
-        // Wrap in a background service so Pingora calls lb.update() and runs
-        // health checks at health_check_frequency. bg.task() returns the shared Arc.
+/// Build a [`LoadBalancer`] for the named upstream group and register a background
+/// health-check service with the Pingora server. Returns the shared [`Arc`] so the
+/// proxy and the background task operate on the same instance.
+pub(crate) fn build_lb(
+    server: &mut Server,
+    config: &UnifiedConfig,
+    upstream_name: &str,
+) -> ProxyResult<Pool> {
+    let lb = new_lb(config, upstream_name)?;
+    if let Some(secs) = lb.health_check_frequency.map(|f| f.as_secs()) {
+        // Pingora calls lb.update() and runs health checks at health_check_frequency.
         let bg = background_service(&format!("health check: {upstream_name}"), lb);
         let lb_arc = bg.task();
         server.add_service(bg);
-
         tracing::info!(
             upstream = upstream_name,
-            interval_secs = hc.interval_secs,
+            interval_secs = secs,
             "health check background task registered"
         );
-
         return Ok(lb_arc);
     }
-
-    // No health check configured — wrap anyway so the LoadBalancer runs its
+    // No health check configured: wrap anyway so the LoadBalancer runs its
     // initial update() to populate the backend selection index.
     let bg = background_service(&format!("lb: {upstream_name}"), lb);
     let lb_arc = bg.task();
     server.add_service(bg);
-
     Ok(lb_arc)
 }
 
-pub fn add_lb_service(server: &mut Server, config: &UnifiedConfig) -> ProxyResult<()> {
+/// Build a [`LoadBalancer`] after startup (hot reload), when Pingora no longer accepts
+/// services. Health checks run on the current tokio runtime and stop once the pool is
+/// dropped, i.e. after a later reload replaces it. Must be called inside a tokio runtime.
+pub(crate) fn spawn_lb(config: &UnifiedConfig, upstream_name: &str) -> ProxyResult<Pool> {
+    let lb = Arc::new(new_lb(config, upstream_name)?);
+    if let Some(freq) = lb.health_check_frequency {
+        let weak = Arc::downgrade(&lb);
+        tokio::spawn(async move {
+            while let Some(lb) = weak.upgrade() {
+                lb.backends()
+                    .run_health_check(lb.parallel_health_check)
+                    .await;
+                drop(lb);
+                tokio::time::sleep(freq).await;
+            }
+        });
+    }
+    Ok(lb)
+}
+
+pub fn add_lb_service(
+    server: &mut Server,
+    config: &UnifiedConfig,
+) -> ProxyResult<Arc<ArcSwap<LbState>>> {
     let lb_cfg = config
         .load_balancer
         .as_ref()
@@ -229,15 +290,9 @@ pub fn add_lb_service(server: &mut Server, config: &UnifiedConfig) -> ProxyResul
 
     let lb_arc = build_lb(server, config, &lb_cfg.upstream)?;
 
+    let state = Arc::new(ArcSwap::from_pointee(LbState::new(config, lb_arc)?));
     let proxy = LbProxy {
-        lb: lb_arc,
-        upstream_name: lb_cfg.upstream.clone(),
-        connect_timeout: config.server.connect_timeout(),
-        idle_timeout: config.server.idle_timeout(),
-        read_timeout: config
-            .server
-            .upstream_read_timeout_secs
-            .map(Duration::from_secs),
+        state: state.clone(),
     };
 
     let addr = &config.server.bind_address;
@@ -250,5 +305,5 @@ pub fn add_lb_service(server: &mut Server, config: &UnifiedConfig) -> ProxyResul
         "http"
     };
     tracing::info!("Load balancer listening on {scheme}://{addr}");
-    Ok(())
+    Ok(state)
 }

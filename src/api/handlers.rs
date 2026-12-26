@@ -10,7 +10,8 @@ use serde_json::{Value, json};
 use std::sync::Arc;
 
 use crate::{
-    config::{ControlApiConfig, OperationMode},
+    config::{ControlApiConfig, OperationMode, RouteConfig},
+    errors::{ProxyError, ProxyResult},
     metrics,
     services::ServiceManager,
 };
@@ -50,7 +51,7 @@ async fn auth_middleware(
     request: Request,
     next: Next,
 ) -> Response {
-    if let Some(key) = &mgr.config.control_api.api_key {
+    if let Some(key) = &mgr.config().control_api.api_key {
         let token = request
             .headers()
             .get("Authorization")
@@ -69,17 +70,18 @@ async fn auth_middleware(
 }
 
 async fn get_status(State(mgr): State<Arc<ServiceManager>>) -> Json<Value> {
+    let config = mgr.config();
     Json(json!({
         "status": "running",
-        "mode": format!("{:?}", mgr.config.mode),
-        "lb_enabled":      matches!(mgr.config.mode, OperationMode::LoadBalancer),
-        "gateway_enabled": matches!(mgr.config.mode, OperationMode::ApiGateway),
+        "mode": format!("{:?}", config.mode),
+        "lb_enabled":      matches!(config.mode, OperationMode::LoadBalancer),
+        "gateway_enabled": matches!(config.mode, OperationMode::ApiGateway),
     }))
 }
 
 /// Returns the full config with sensitive fields redacted.
 async fn get_config(State(mgr): State<Arc<ServiceManager>>) -> Json<Value> {
-    let mut cfg = json!(&mgr.config);
+    let mut cfg = json!(&*mgr.config());
     redact_sensitive(&mut cfg);
     Json(cfg)
 }
@@ -110,18 +112,63 @@ async fn get_metrics() -> axum::response::Response {
         .unwrap()
 }
 
-async fn add_route(
-    State(_mgr): State<Arc<ServiceManager>>,
-    Json(_body): Json<Value>,
-) -> StatusCode {
-    StatusCode::NOT_IMPLEMENTED
+#[derive(serde::Deserialize)]
+struct NewRoute {
+    name: String,
+    #[serde(flatten)]
+    route: RouteConfig,
 }
 
+/// Maps a rejected change to a JSON error; the running config is unchanged.
+fn reload_result(result: ProxyResult<()>, ok: StatusCode) -> Response {
+    match result {
+        Ok(()) => ok.into_response(),
+        Err(e @ ProxyError::RouteNotFound { .. }) => (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+fn gateway_section(
+    cfg: &mut crate::config::UnifiedConfig,
+) -> ProxyResult<&mut crate::config::ApiGatewayConfig> {
+    cfg.api_gateway
+        .as_mut()
+        .ok_or(ProxyError::MissingConfigSection {
+            mode: "ApiGateway".into(),
+            section: "api_gateway",
+        })
+}
+
+/// Creates or replaces a route in memory. Lost on the next SIGHUP reload or restart.
+async fn add_route(State(mgr): State<Arc<ServiceManager>>, Json(body): Json<NewRoute>) -> Response {
+    let result = mgr.update(|cfg| {
+        gateway_section(cfg)?.routes.insert(body.name, body.route);
+        Ok(())
+    });
+    reload_result(result, StatusCode::CREATED)
+}
+
+/// Removes a route in memory. Lost on the next SIGHUP reload or restart.
 async fn remove_route(
-    State(_mgr): State<Arc<ServiceManager>>,
-    Path(_name): Path<String>,
-) -> StatusCode {
-    StatusCode::NOT_IMPLEMENTED
+    State(mgr): State<Arc<ServiceManager>>,
+    Path(name): Path<String>,
+) -> Response {
+    let result = mgr.update(|cfg| {
+        gateway_section(cfg)?
+            .routes
+            .remove(&name)
+            .map(|_| ())
+            .ok_or(ProxyError::RouteNotFound { name })
+    });
+    reload_result(result, StatusCode::NO_CONTENT)
 }
 
 async fn add_upstream(

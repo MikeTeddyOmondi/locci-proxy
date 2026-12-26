@@ -67,6 +67,9 @@ pub enum ProxyError {
     #[error("upstream group '{name}' has no healthy peers")]
     NoHealthyPeers { name: String },
 
+    #[error("route '{name}' not found")]
+    RouteNotFound { name: String },
+
     #[error("no route matched path '{path}'")]
     NoMatchingRoute { path: String },
 

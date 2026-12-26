@@ -406,10 +406,10 @@ The control API is a separate HTTP server (axum) that starts on `control_api.bin
 | Method | Path | Description |
 |---|---|---|
 | GET | `/api/v1/status` | Running mode and which service is active |
-| GET | `/api/v1/config` | Full loaded config serialised to JSON |
+| GET | `/api/v1/config` | Live config (after reloads and route edits) as JSON, secrets redacted |
 | GET | `/api/v1/metrics` | Metrics stub (not yet wired to Prometheus) |
-| POST | `/api/v1/routes` | Add a route (not implemented) |
-| DELETE | `/api/v1/routes/:name` | Remove a route (not implemented) |
+| POST | `/api/v1/routes` | Add or replace a route in memory (gateway mode) |
+| DELETE | `/api/v1/routes/:name` | Remove a route in memory (gateway mode) |
 | POST | `/api/v1/upstreams` | Add an upstream (not implemented) |
 | DELETE | `/api/v1/upstreams/:name/servers/:server` | Remove a server (not implemented) |
 
@@ -426,11 +426,33 @@ The control API is a separate HTTP server (axum) that starts on `control_api.bin
 
 ### Authentication
 
-Set `api_key` in the config to require a key. The current implementation stores the key in config but bearer token validation at the handler level is not yet enforced — this is a placeholder for production auth.
+Set `api_key` in the config to require `Authorization: Bearer <api_key>` on every control API request. Requests without it get `401`.
 
 ### Hot reload
 
-The hot-reload endpoints (routes and upstreams) are stubbed and return `501 Not Implemented`. The intended approach for runtime reconfiguration is to send `SIGHUP` to the process, which triggers a config reload and service rebuild.
+Send `SIGHUP` to reload the config file without a restart:
+
+```bash
+kill -HUP $(pgrep -f locci-proxy)
+```
+
+The new config is validated and swapped in atomically. Open connections are not dropped, and requests already in flight finish with the config they started with. If the new config is invalid, the error is logged and the running config is kept.
+
+Reloaded: `upstreams`, `load_balancer`, and `api_gateway` (routes and middlewares). Upstream pools whose settings did not change are kept, with their health state. Restart required: `mode`, `server` (bind address, TLS, workers, timeouts, connection pool), `logging`, `control_api`.
+
+Routes can also be changed at runtime through the control API. These changes live in memory only and are replaced by the file on the next `SIGHUP` or restart.
+
+```bash
+curl -X POST localhost:8485/api/v1/routes -H "Authorization: Bearer $KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"name":"orders","path_pattern":"^/orders","methods":["GET"],"upstream":"orders_server","middlewares":[]}'
+# 201 Created, or 400 with {"error": "..."} if the route is invalid
+
+curl -X DELETE localhost:8485/api/v1/routes/orders -H "Authorization: Bearer $KEY"
+# 204 No Content, or 404 if there is no such route
+```
+
+`POST /api/v1/upstreams` and `DELETE /api/v1/upstreams/:name/servers/:server` still return `501`; change upstreams through the file and `SIGHUP`.
 
 ---
 

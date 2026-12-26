@@ -1,8 +1,8 @@
+use arc_swap::ArcSwap;
 use async_trait::async_trait;
 use pingora_core::prelude::*;
 use pingora_core::server::Server;
 use pingora_http::{RequestHeader, ResponseHeader};
-use pingora_load_balancing::{LoadBalancer, selection::RoundRobin};
 use pingora_proxy::{ProxyHttp, Session, http_proxy_service};
 use std::{
     collections::HashMap,
@@ -13,23 +13,29 @@ use std::{
 use crate::config::{RouteConfig, UnifiedConfig};
 use crate::errors::{ProxyError, ProxyResult};
 use crate::metrics;
+use crate::services::Pool;
 use crate::services::lb::build_lb;
 use crate::services::middleware::{Kind, Middlewares, cors_origin};
 
-pub struct GatewayProxy {
+/// Everything a request needs, rebuilt and swapped as a whole on reload.
+pub struct GatewayState {
     // (match_regex, strip_prefix_regex, route)
     // strip_prefix_regex is pre-compiled at startup when strip_prefix: true,
     // eliminating the runtime unwrap() on the hot path.
     routes: Vec<(regex::Regex, Option<regex::Regex>, RouteConfig)>,
     // Each upstream group has its own LoadBalancer — round-robin with health
     // check support, identical to lb mode.
-    upstreams: Arc<HashMap<String, Arc<LoadBalancer<RoundRobin>>>>,
+    upstreams: HashMap<String, Pool>,
     /// Global connect timeout applied to every upstream peer.
     connect_timeout: Option<Duration>,
     idle_timeout: Option<Duration>,
     /// Global read timeout fallback — overridden per route by RouteConfig.timeout_secs.
     read_timeout: Option<Duration>,
     middlewares: Middlewares,
+}
+
+pub struct GatewayProxy {
+    state: Arc<ArcSwap<GatewayState>>,
 }
 
 /// Per-request context for the gateway proxy.
@@ -41,13 +47,12 @@ pub struct GatewayCtx {
     pub server: String,
     /// Set by the cors middleware; added to the response in response_filter.
     pub cors_origin: Option<String>,
+    /// Snapshot taken when the request starts, so a reload never changes it mid-request.
+    pub state: Arc<GatewayState>,
 }
 
-impl GatewayProxy {
-    fn new(
-        config: &UnifiedConfig,
-        upstreams: HashMap<String, Arc<LoadBalancer<RoundRobin>>>,
-    ) -> ProxyResult<Self> {
+impl GatewayState {
+    pub fn new(config: &UnifiedConfig, upstreams: HashMap<String, Pool>) -> ProxyResult<Self> {
         let gw_cfg =
             config
                 .api_gateway
@@ -96,7 +101,7 @@ impl GatewayProxy {
         Ok(Self {
             middlewares: Middlewares::from_config(gw_cfg)?,
             routes,
-            upstreams: Arc::new(upstreams),
+            upstreams,
             connect_timeout: config.server.connect_timeout(),
             idle_timeout: config.server.idle_timeout(),
             read_timeout: config
@@ -104,6 +109,10 @@ impl GatewayProxy {
                 .upstream_read_timeout_secs
                 .map(Duration::from_secs),
         })
+    }
+
+    pub fn upstreams(&self) -> &HashMap<String, Pool> {
+        &self.upstreams
     }
 
     fn match_route(
@@ -124,14 +133,16 @@ impl ProxyHttp for GatewayProxy {
             request_id: super::next_request_id(),
             server: String::new(),
             cors_origin: None,
+            state: self.state.load_full(),
         }
     }
 
     /// Runs the matched route's middlewares in order. Returns true when a response
     /// (429, 401 or a 204 preflight) has already been sent.
     async fn request_filter(&self, session: &mut Session, ctx: &mut Self::CTX) -> Result<bool> {
+        let st = ctx.state.clone();
         let path = session.req_header().uri.path().to_owned();
-        let Some((_, _, route)) = self.match_route(&path) else {
+        let Some((_, _, route)) = st.match_route(&path) else {
             return Ok(false); // upstream_peer answers 404
         };
         let header = |s: &Session, name: &str| {
@@ -144,7 +155,7 @@ impl ProxyHttp for GatewayProxy {
         for name in &route.middlewares {
             match Kind::parse(name) {
                 Some(Kind::RateLimit) => {
-                    let Some(rl) = &self.middlewares.rate_limit else {
+                    let Some(rl) = &st.middlewares.rate_limit else {
                         continue;
                     };
                     let key = rl
@@ -166,7 +177,7 @@ impl ProxyHttp for GatewayProxy {
                 }
                 Some(Kind::Auth) => {
                     // Fail closed: a missing auth config rejects (startup validation should prevent it).
-                    let allowed = self.middlewares.auth.as_ref().is_some_and(|a| {
+                    let allowed = st.middlewares.auth.as_ref().is_some_and(|a| {
                         a.allows(&path, header(session, "authorization").as_deref())
                     });
                     if !allowed {
@@ -176,7 +187,7 @@ impl ProxyHttp for GatewayProxy {
                     }
                 }
                 Some(Kind::Cors) => {
-                    let Some(cors) = &self.middlewares.cors else {
+                    let Some(cors) = &st.middlewares.cors else {
                         continue;
                     };
                     ctx.cors_origin = cors_origin(cors, header(session, "origin").as_deref());
@@ -227,16 +238,17 @@ impl ProxyHttp for GatewayProxy {
         session: &mut Session,
         ctx: &mut Self::CTX,
     ) -> Result<Box<HttpPeer>> {
+        let st = ctx.state.clone();
         let path = session.req_header().uri.path().to_owned();
 
-        let (_, _, route) = self.match_route(&path).ok_or_else(|| {
+        let (_, _, route) = st.match_route(&path).ok_or_else(|| {
             Error::explain(
                 HTTPStatus(404),
                 ProxyError::NoMatchingRoute { path: path.clone() }.to_string(),
             )
         })?;
 
-        let lb = self.upstreams.get(&route.upstream).ok_or_else(|| {
+        let lb = st.upstreams.get(&route.upstream).ok_or_else(|| {
             Error::explain(
                 InternalError,
                 ProxyError::UpstreamNotFound {
@@ -263,13 +275,13 @@ impl ProxyHttp for GatewayProxy {
         ctx.server = backend.addr.to_string();
 
         let mut peer = HttpPeer::new(backend, false, String::new());
-        peer.options.connection_timeout = self.connect_timeout;
-        peer.options.idle_timeout = self.idle_timeout;
+        peer.options.connection_timeout = st.connect_timeout;
+        peer.options.idle_timeout = st.idle_timeout;
         // Per-route timeout_secs overrides the global read timeout fallback.
         peer.options.read_timeout = route
             .timeout_secs
             .map(Duration::from_secs)
-            .or(self.read_timeout);
+            .or(st.read_timeout);
         Ok(Box::new(peer))
     }
 
@@ -279,6 +291,7 @@ impl ProxyHttp for GatewayProxy {
         upstream_request: &mut RequestHeader,
         ctx: &mut Self::CTX,
     ) -> Result<()> {
+        let st = ctx.state.clone();
         upstream_request
             .insert_header("x-request-id", ctx.request_id.as_str())
             .or_err(InternalError, "insert x-request-id")?;
@@ -288,7 +301,7 @@ impl ProxyHttp for GatewayProxy {
         // and additionally strip the route prefix when strip_prefix: true.
         let path = session.req_header().uri.path().to_owned();
 
-        let new_path = if let Some((_, Some(strip_re), _)) = self.match_route(&path) {
+        let new_path = if let Some((_, Some(strip_re), _)) = st.match_route(&path) {
             let stripped = strip_re.replace(&path, "").to_string();
             if stripped.is_empty() {
                 "/".to_owned()
@@ -358,7 +371,10 @@ impl ProxyHttp for GatewayProxy {
     }
 }
 
-pub fn add_gateway_service(server: &mut Server, config: &UnifiedConfig) -> ProxyResult<()> {
+pub fn add_gateway_service(
+    server: &mut Server,
+    config: &UnifiedConfig,
+) -> ProxyResult<Arc<ArcSwap<GatewayState>>> {
     let gw_cfg = config
         .api_gateway
         .as_ref()
@@ -369,7 +385,7 @@ pub fn add_gateway_service(server: &mut Server, config: &UnifiedConfig) -> Proxy
 
     // Build one LoadBalancer per unique upstream referenced across all routes.
     // Each gets its own background health-check task registered with the server.
-    let mut upstreams: HashMap<String, Arc<LoadBalancer<RoundRobin>>> = HashMap::new();
+    let mut upstreams: HashMap<String, Pool> = HashMap::new();
     for route in gw_cfg.routes.values() {
         if upstreams.contains_key(&route.upstream) {
             continue;
@@ -378,7 +394,10 @@ pub fn add_gateway_service(server: &mut Server, config: &UnifiedConfig) -> Proxy
         upstreams.insert(route.upstream.clone(), lb_arc);
     }
 
-    let proxy = GatewayProxy::new(config, upstreams)?;
+    let state = Arc::new(ArcSwap::from_pointee(GatewayState::new(config, upstreams)?));
+    let proxy = GatewayProxy {
+        state: state.clone(),
+    };
     let addr = &config.server.bind_address;
     let mut svc = http_proxy_service(&server.configuration, proxy);
     super::add_listener(&mut svc, &config.server)?;
@@ -389,5 +408,5 @@ pub fn add_gateway_service(server: &mut Server, config: &UnifiedConfig) -> Proxy
         "http"
     };
     tracing::info!("API gateway listening on {scheme}://{addr}");
-    Ok(())
+    Ok(state)
 }

@@ -10,6 +10,7 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Added
+- TASK-009: Hot reload: `SIGHUP` reloads upstreams, `load_balancer` and `api_gateway` from the config file, validated and swapped atomically via `ArcSwap` without dropping connections (invalid configs are logged and ignored; unchanged upstream pools keep their health state); `POST /api/v1/routes` and `DELETE /api/v1/routes/:name` edit routes in memory
 - TASK-005: Middleware engine: per-route `rate_limit` (token bucket per `key_header` or client IP, 429), `auth` (HS256 JWT bearer tokens, `excluded_paths`, 401) and `cors` (allowed-origin headers, 204 preflight); runs in `request_filter` in route order; unknown or unconfigured middleware names fail at startup
 - TASK-010: Connection pool config: `server.connection_pool` with `max_idle` (Pingora `upstream_keepalive_pool_size`), `idle_timeout_secs` and `connect_timeout_secs`, applied to upstream peers in both lb and gateway modes
 - TASK-006: TLS termination at the listener: `server.tls` now binds an HTTPS listener (Pingora `rustls` backend) in both modes; startup fails with a clear error if the cert or key file is missing; `just certs` makes a self-signed cert for local testing

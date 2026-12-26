@@ -83,7 +83,7 @@ pub struct TlsConfig {
     pub key_path: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct UpstreamConfig {
     /// List of "host:port" strings. Pingora works at the TCP layer — no scheme prefix.
     pub servers: Vec<String>,
@@ -93,7 +93,7 @@ pub struct UpstreamConfig {
     pub health_check: Option<HealthCheckConfig>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct HealthCheckConfig {
     pub interval_secs: u64,
     pub timeout_secs: u64,

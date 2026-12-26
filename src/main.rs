@@ -1,5 +1,6 @@
 use std::sync::Arc;
-use tracing::info;
+use tokio::signal::unix::{SignalKind, signal};
+use tracing::{error, info};
 
 mod api;
 mod config;
@@ -9,7 +10,7 @@ mod services;
 
 use config::{OperationMode, UnifiedConfig, cli::parse_cli};
 use errors::ProxyResult;
-use services::ServiceManager;
+use services::{Proxy, ServiceManager};
 
 fn main() -> ProxyResult<()> {
     // Load .env first so RUST_LOG is in the environment before anything reads it.
@@ -83,27 +84,42 @@ fn main() -> ProxyResult<()> {
         pingora_core::server::Server::new_with_opt_and_conf(None, pingora_server_config);
     server.bootstrap();
 
-    let manager = Arc::new(ServiceManager::new(config.clone()));
-
     let setup = match config.mode {
-        OperationMode::LoadBalancer => services::lb::add_lb_service(&mut server, &config),
-        OperationMode::ApiGateway => services::gateway::add_gateway_service(&mut server, &config),
+        OperationMode::LoadBalancer => {
+            services::lb::add_lb_service(&mut server, &config).map(Proxy::Lb)
+        }
+        OperationMode::ApiGateway => {
+            services::gateway::add_gateway_service(&mut server, &config).map(Proxy::Gateway)
+        }
     };
-    if let Err(e) = setup {
+    let proxy = setup.unwrap_or_else(|e| {
         eprintln!("error: {e}");
         std::process::exit(1);
-    }
+    });
+    let manager = Arc::new(ServiceManager::new(config.clone(), proxy));
 
-    // Control API runs on its own tokio runtime in a background thread.
-    if config.control_api.enabled {
-        let control_cfg = config.control_api.clone();
-        let mgr = manager.clone();
-        std::thread::spawn(move || {
-            tokio::runtime::Runtime::new()
-                .unwrap()
-                .block_on(api::start_control_api(mgr, control_cfg));
+    // SIGHUP reload and the control API share one tokio runtime in a background thread.
+    let config_path = cli.config.clone();
+    let control_cfg = config.control_api.clone();
+    std::thread::spawn(move || {
+        tokio::runtime::Runtime::new().unwrap().block_on(async move {
+            let mgr = manager.clone();
+            tokio::spawn(async move {
+                let mut hup = signal(SignalKind::hangup()).expect("install SIGHUP handler");
+                while hup.recv().await.is_some() {
+                    match mgr.reload_from_file(&config_path) {
+                        Ok(()) => info!(path = %config_path, "config reloaded"),
+                        Err(e) => error!(path = %config_path, "reload failed, keeping current config: {e}"),
+                    }
+                }
+            });
+            if control_cfg.enabled {
+                api::start_control_api(manager, control_cfg).await;
+            } else {
+                std::future::pending::<()>().await;
+            }
         });
-    }
+    });
 
     server.run_forever();
 }
