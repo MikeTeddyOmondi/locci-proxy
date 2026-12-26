@@ -233,7 +233,7 @@ pub fn add_lb_service(server: &mut Server, config: &UnifiedConfig) -> ProxyResul
         lb: lb_arc,
         upstream_name: lb_cfg.upstream.clone(),
         connect_timeout: config.server.connect_timeout(),
-            idle_timeout: config.server.idle_timeout(),
+        idle_timeout: config.server.idle_timeout(),
         read_timeout: config
             .server
             .upstream_read_timeout_secs
