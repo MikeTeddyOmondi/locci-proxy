@@ -22,6 +22,7 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - TASK-001: Gateway upstream load balancing — each upstream group in `api_gateway` now gets its own `LoadBalancer<RoundRobin>` with health-check background task; `upstream_peer` calls `lb.select()` instead of `servers.first()` ([#14](https://github.com/MikeTeddyOmondi/locci-proxy/pull/14))
 
 ### Fixed
+- TASK-014: Upstream `tls: true` and `sni` are honoured: peers connect over verified TLS with SNI (default: host of the first server) and send it as `Host`; previously all upstream traffic was plain HTTP
 - TASK-013: Route `methods` are enforced: routes match on path and method, `405` with `Allow` when only the method is wrong; the matched route is resolved once per request instead of three regex scans
 - TASK-013: Gateway mode no longer drops the query string when forwarding (`/users?page=2` reached the upstream as `/users`)
 - TASK-012: Absolute-form URI forwarding — proxy was passing `GET http://host/path HTTP/1.1` verbatim to upstreams (origin form `GET /path` required); caused 100% HTTP 404 on all bench and rewrk traffic in both lb and gateway modes

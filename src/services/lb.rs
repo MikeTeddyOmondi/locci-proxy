@@ -28,6 +28,8 @@ use crate::services::Pool;
 pub struct LbState {
     pub lb: Pool,
     pub upstream_name: String,
+    /// SNI when the upstream uses TLS (also sent as Host); `None` means plain HTTP.
+    sni: Option<String>,
     connect_timeout: Option<Duration>,
     idle_timeout: Option<Duration>,
     read_timeout: Option<Duration>,
@@ -46,6 +48,10 @@ impl LbState {
         Ok(Self {
             lb,
             upstream_name: lb_cfg.upstream.clone(),
+            sni: config
+                .upstreams
+                .get(&lb_cfg.upstream)
+                .and_then(|u| u.tls_sni()),
             connect_timeout: config.server.connect_timeout(),
             idle_timeout: config.server.idle_timeout(),
             read_timeout: config
@@ -98,7 +104,11 @@ impl ProxyHttp for LbProxy {
         })?;
 
         ctx.server = backend.addr.to_string();
-        let mut peer = HttpPeer::new(backend, false, String::new());
+        let mut peer = HttpPeer::new(
+            backend,
+            st.sni.is_some(),
+            st.sni.clone().unwrap_or_default(),
+        );
         peer.options.connection_timeout = st.connect_timeout;
         peer.options.idle_timeout = st.idle_timeout;
         peer.options.read_timeout = st.read_timeout;
@@ -114,6 +124,11 @@ impl ProxyHttp for LbProxy {
         upstream_request
             .insert_header("x-request-id", ctx.request_id.as_str())
             .or_err(InternalError, "insert x-request-id")?;
+        if let Some(sni) = &ctx.state.sni {
+            upstream_request
+                .insert_header("host", sni.as_str())
+                .or_err(InternalError, "insert host")?;
+        }
 
         // Proxy clients send absolute-form URIs ("GET http://host/path HTTP/1.1").
         // Upstreams expect origin form ("GET /path HTTP/1.1"). Normalise here.

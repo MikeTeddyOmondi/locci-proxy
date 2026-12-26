@@ -60,6 +60,26 @@ pub struct ConnectionPoolConfig {
     pub connect_timeout_secs: Option<u64>,
 }
 
+impl UpstreamConfig {
+    /// SNI name when the upstream uses TLS: `sni`, else the host of the first server.
+    /// `None` for plain HTTP upstreams.
+    pub fn tls_sni(&self) -> Option<String> {
+        if !self.tls.unwrap_or(false) {
+            return None;
+        }
+        let host = || {
+            let s = self.servers.first()?;
+            let host = s.rsplit_once(':').map_or(s.as_str(), |(h, _)| h);
+            Some(
+                host.trim_start_matches('[')
+                    .trim_end_matches(']')
+                    .to_owned(),
+            )
+        };
+        self.sni.clone().filter(|s| !s.is_empty()).or_else(host)
+    }
+}
+
 impl ServerConfig {
     pub fn connect_timeout(&self) -> Option<Duration> {
         self.connection_pool
@@ -171,5 +191,47 @@ impl UnifiedConfig {
                 source: e,
             })?;
         Ok(config)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn up(servers: &[&str], tls: Option<bool>, sni: Option<&str>) -> UpstreamConfig {
+        UpstreamConfig {
+            servers: servers.iter().map(|s| s.to_string()).collect(),
+            strategy: "round_robin".into(),
+            tls,
+            sni: sni.map(str::to_owned),
+            health_check: None,
+        }
+    }
+
+    #[test]
+    fn tls_sni_defaults_to_first_server_host() {
+        assert_eq!(up(&["api.example.com:443"], None, None).tls_sni(), None);
+        assert_eq!(
+            up(&["api.example.com:443"], Some(false), Some("x")).tls_sni(),
+            None
+        );
+        assert_eq!(
+            up(&["api.example.com:443", "10.0.0.2:443"], Some(true), None)
+                .tls_sni()
+                .as_deref(),
+            Some("api.example.com")
+        );
+        assert_eq!(
+            up(&["10.0.0.1:443"], Some(true), Some("svc.internal"))
+                .tls_sni()
+                .as_deref(),
+            Some("svc.internal")
+        );
+        assert_eq!(
+            up(&["[::1]:443"], Some(true), Some(""))
+                .tls_sni()
+                .as_deref(),
+            Some("::1")
+        );
     }
 }

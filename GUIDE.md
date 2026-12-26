@@ -219,7 +219,7 @@ it straightforward to alert on upstream failures in Grafana.
 
 ### TLS upstreams
 
-Set `tls: true` to connect to upstream servers over TLS. Use `sni` to set the Server Name Indication hostname when it differs from the server address.
+Set `tls: true` to connect to upstream servers over TLS. The certificate is verified against `sni`, which defaults to the host of the first server address; set it explicitly when servers are IPs or have different hostnames. For TLS upstreams the `Host` header sent upstream is set to the `sni` name.
 
 ```yaml
 upstreams:

@@ -32,6 +32,8 @@ pub struct GatewayState {
     /// Global read timeout fallback — overridden per route by RouteConfig.timeout_secs.
     read_timeout: Option<Duration>,
     middlewares: Middlewares,
+    /// SNI per upstream group; `None` means plain HTTP.
+    upstream_sni: HashMap<String, Option<String>>,
 }
 
 pub struct GatewayProxy {
@@ -49,6 +51,8 @@ pub struct GatewayCtx {
     pub cors_origin: Option<String>,
     /// Index into the state's routes, set once in request_filter.
     pub route: Option<usize>,
+    /// SNI of the selected TLS upstream; also sent as its Host header.
+    pub sni: Option<String>,
     /// Snapshot taken when the request starts, so a reload never changes it mid-request.
     pub state: Arc<GatewayState>,
 }
@@ -102,6 +106,10 @@ impl GatewayState {
 
         Ok(Self {
             middlewares: Middlewares::from_config(gw_cfg)?,
+            upstream_sni: upstreams
+                .keys()
+                .map(|n| (n.clone(), config.upstreams.get(n).and_then(|u| u.tls_sni())))
+                .collect(),
             routes,
             upstreams,
             connect_timeout: config.server.connect_timeout(),
@@ -160,6 +168,7 @@ impl ProxyHttp for GatewayProxy {
             server: String::new(),
             cors_origin: None,
             route: None,
+            sni: None,
             state: self.state.load_full(),
         }
     }
@@ -316,7 +325,12 @@ impl ProxyHttp for GatewayProxy {
         ctx.upstream.clone_from(&route.upstream);
         ctx.server = backend.addr.to_string();
 
-        let mut peer = HttpPeer::new(backend, false, String::new());
+        ctx.sni = st.upstream_sni.get(&route.upstream).cloned().flatten();
+        let mut peer = HttpPeer::new(
+            backend,
+            ctx.sni.is_some(),
+            ctx.sni.clone().unwrap_or_default(),
+        );
         peer.options.connection_timeout = st.connect_timeout;
         peer.options.idle_timeout = st.idle_timeout;
         // Per-route timeout_secs overrides the global read timeout fallback.
@@ -337,6 +351,11 @@ impl ProxyHttp for GatewayProxy {
         upstream_request
             .insert_header("x-request-id", ctx.request_id.as_str())
             .or_err(InternalError, "insert x-request-id")?;
+        if let Some(sni) = &ctx.sni {
+            upstream_request
+                .insert_header("host", sni.as_str())
+                .or_err(InternalError, "insert host")?;
+        }
 
         // Proxy clients send absolute-form URIs ("GET http://host/path HTTP/1.1").
         // Upstreams expect origin form ("GET /path HTTP/1.1"). Always normalise,
