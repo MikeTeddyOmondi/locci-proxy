@@ -209,4 +209,5 @@ jobs:
             | Linux arm64 (static) | `locci-proxy-linux-arm64.tar.gz` |
             | macOS arm64 | `locci-proxy-darwin-arm64.tar.gz` |
 
+            Also at `https://s3.locci.cloud/locci-cloud/proxy/releases/${{ github.ref_name }}/<file>`.
             Verify with `shasum -a 256 -c checksums.sha256`.

@@ -10,7 +10,7 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Fixed
-- Release: the storage upload passed `--overwrite` without a value, so `rc` read the file path as the value and the v0.2.0 run stopped before uploading (v0.2.0 was finished by hand from that run's artifacts); dropped the public s3 link from release notes because the bucket is not anonymously readable
+- Release: the storage upload passed `--overwrite` without a value, so `rc` read the file path as the value and the v0.2.0 run stopped before uploading (v0.2.0 was finished by hand from that run's artifacts)
 
 ---
 
@@ -147,5 +147,6 @@ Initial release.
 
 ---
 
-[Unreleased]: https://github.com/MikeTeddyOmondi/locci-proxy/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/MikeTeddyOmondi/locci-proxy/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/MikeTeddyOmondi/locci-proxy/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/MikeTeddyOmondi/locci-proxy/releases/tag/v0.1.0
