@@ -21,10 +21,41 @@ A high-performance reverse proxy built on [Pingora](https://github.com/cloudflar
 
 ---
 
+## Install
+
+Pre-built binaries are on [GitHub Releases](https://github.com/MikeTeddyOmondi/locci-proxy/releases) and mirrored at `https://s3.locci.cloud/locci-cloud/proxy/releases/<version>/`. Pick the archive for your platform:
+
+| Platform | Archive |
+|---|---|
+| Linux x64 (static, musl) | `locci-proxy-linux-amd64.tar.gz` |
+| Linux arm64 (static, musl) | `locci-proxy-linux-arm64.tar.gz` |
+| macOS Apple Silicon | `locci-proxy-darwin-arm64.tar.gz` |
+
+```bash
+V=v0.2.0
+T=locci-proxy-linux-amd64.tar.gz   # or linux-arm64 / darwin-arm64
+curl -fsSLO "https://s3.locci.cloud/locci-cloud/proxy/releases/$V/$T"
+curl -fsSLO "https://s3.locci.cloud/locci-cloud/proxy/releases/$V/$T.sha256"
+shasum -a 256 -c "$T.sha256"       # or: sha256sum -c "$T.sha256"
+tar xzf "$T"
+sudo mv locci-proxy /usr/local/bin/
+locci-proxy --version
+```
+
+The Linux binaries are statically linked and run on any distribution. The macOS binary is not notarised: if you downloaded it with a browser, clear the quarantine flag once with `xattr -d com.apple.quarantine /usr/local/bin/locci-proxy`.
+
+Docker (`linux/amd64`, `linux/arm64`):
+
+```bash
+docker pull locci/proxy:0.2.0
+```
+
+---
+
 ## Quick start
 
 ```bash
-# Build
+# Build from source (or use an installed binary)
 cargo build --release
 
 # Run with the example config
@@ -155,19 +186,7 @@ Starts locci-proxy with Traefik handling TLS termination and automatic Let's Enc
 
 ## Releases
 
-Pre-built binaries and Docker images are published automatically on version tags.
-
-| Platform | Binary |
-|---|---|
-| Linux x64 (static, musl) | `locci-proxy-linux-amd64.tar.gz` |
-| Linux ARM64 (static, musl) | `locci-proxy-linux-arm64.tar.gz` |
-| macOS Apple Silicon | `locci-proxy-darwin-arm64.tar.gz` |
-
-Each archive has a `.sha256` next to it. The Linux binaries are statically linked, so they run on any distribution.
-
-```bash
-docker pull locci/proxy:1.0.0
-```
+Pushing a `v*` tag builds the binaries and the Docker image, then publishes them to GitHub Releases, Docker Hub and `s3.locci.cloud/locci-cloud/proxy/releases/<tag>/` (see [Install](#install)). Each archive has a `.sha256` next to it, and `checksums.sha256` covers all of them.
 
 ---
 

@@ -9,6 +9,9 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+- README: Install section with download, checksum and install commands for the release archives (GitHub Releases or s3.locci.cloud) and the Docker image; Docker tag corrected from `1.0.0` to `0.2.0`
+
 ### Fixed
 - Release: the storage upload passed `--overwrite` without a value, so `rc` read the file path as the value and the v0.2.0 run stopped before uploading (v0.2.0 was finished by hand from that run's artifacts)
 
