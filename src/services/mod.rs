@@ -65,6 +65,32 @@ impl ServiceManager {
         self.config.load_full()
     }
 
+    /// (upstream, server, healthy) for every backend of the pools in use now. `server` is
+    /// the resolved `ip:port`. Without a health check every backend reports healthy.
+    pub fn upstream_health(&self) -> Vec<(String, String, bool)> {
+        let pools: Vec<(String, Pool)> = match &self.proxy {
+            Proxy::Gateway(state) => state
+                .load()
+                .upstreams()
+                .iter()
+                .map(|(name, pool)| (name.clone(), pool.clone()))
+                .collect(),
+            Proxy::Lb(state) => {
+                let st = state.load();
+                vec![(st.upstream_name.clone(), st.lb.clone())]
+            }
+        };
+        let mut out = Vec::new();
+        for (name, pool) in pools {
+            let backends = pool.backends();
+            for b in backends.get_backend().iter() {
+                out.push((name.clone(), b.addr.to_string(), backends.ready(b)));
+            }
+        }
+        out.sort();
+        out
+    }
+
     /// Re-reads the yaml at `path`, rebuilds and validates the proxy state, then swaps it
     /// in atomically. On any error the running state is untouched. In-flight requests keep
     /// the snapshot they started with. Reloaded: upstreams, `load_balancer`, `api_gateway`.
@@ -161,5 +187,37 @@ control_api: { enabled: false, bind_address: "127.0.0.1:0" }
         assert!(Arc::ptr_eq(&pools["a"], &current["a"]));
         assert!(!Arc::ptr_eq(&pools["b"], &current["b"]));
         assert!(reuse_pools(&old, &new, &current, ["missing"]).is_err());
+    }
+
+    #[tokio::test]
+    async fn upstream_health_follows_health_checks() {
+        // Port 1 refuses connections, so one TCP check marks it down.
+        let cfg: UnifiedConfig = serde_yaml::from_str(
+            &CFG.replace(
+                r#"a: { servers: ["127.0.0.1:1"], strategy: round_robin }"#,
+                r#"a: { servers: ["127.0.0.1:1"], strategy: round_robin, health_check: { interval_secs: 3600, timeout_secs: 1 } }"#,
+            ),
+        )
+        .unwrap();
+        let pool = lb::spawn_lb(&cfg, "a").unwrap();
+        let state = Arc::new(ArcSwap::from_pointee(
+            LbState::new(&cfg, pool.clone()).unwrap(),
+        ));
+        let mgr = ServiceManager::new(cfg, Proxy::Lb(state));
+
+        let up = |h| vec![("a".to_owned(), "127.0.0.1:1".to_owned(), h)];
+        assert_eq!(
+            mgr.upstream_health(),
+            up(true),
+            "healthy until a check fails"
+        );
+        pool.backends().run_health_check(false).await;
+        assert_eq!(mgr.upstream_health(), up(false));
+
+        let text = crate::metrics::render_metrics_with_health(mgr.upstream_health());
+        assert!(
+            text.contains(r#"locci_upstream_health{server="127.0.0.1:1",upstream="a"} 0"#),
+            "{text}"
+        );
     }
 }

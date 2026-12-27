@@ -115,7 +115,7 @@ All four metric families are registered at startup, so they show up in the first
 | `locci_requests_total` | counter | `mode`, `upstream`, `status` | Requests answered without a proxy error, by status code |
 | `locci_request_duration_seconds` | histogram | `mode`, `upstream` | Time from receiving the request to finishing the response |
 | `locci_errors_total` | counter | `mode`, `error_type` | Requests that failed or were rejected |
-| `locci_upstream_health` | gauge | `upstream`, `server` | 1 healthy, 0 unhealthy (see the note below) |
+| `locci_upstream_health` | gauge | `upstream`, `server` | 1 if the server is in the rotation, 0 if a health check took it out |
 
 Label values:
 
@@ -129,7 +129,7 @@ Label values:
 
 Histogram buckets: 1, 5, 10, 25, 50, 100, 250, 500 ms, 1 s, 5 s.
 
-**Note:** `locci_upstream_health` is set to 1 for every configured server when its pool is built and isn't updated by health checks yet, so it can't be used for alerting today. Watch `locci_errors_total{error_type="upstream_error"}` and `5xx` rates instead.
+`locci_upstream_health` is read from the live pools at each scrape, so it follows health checks and reloads: a server removed from the config disappears from the output. The `server` label is the resolved `ip:port`, so a hostname that resolves to two addresses gives two series. Without `health_check` every server reports 1.
 
 Useful queries:
 
@@ -145,6 +145,9 @@ histogram_quantile(0.95, sum by (le, upstream) (rate(locci_request_duration_seco
 
 # Rejections by reason
 sum by (error_type) (rate(locci_errors_total[5m]))
+
+# Servers out of the rotation, per group (alert when > 0)
+count by (upstream) (locci_upstream_health == 0)
 ```
 
 ## Proxy responses and headers

@@ -7,7 +7,7 @@
 //! Instrumentation points:
 //! - [`record_request`]       — call in `logging()` after every proxied response
 //! - [`record_error`]         — call in `logging()` on proxy failure
-//! - [`set_upstream_health`]  — call when a health-check result changes
+//! - [`render_metrics_with_health`]: the scrape, refreshes upstream health from the live pools
 
 use once_cell::sync::Lazy;
 use prometheus::{
@@ -84,11 +84,20 @@ pub fn record_error(mode: &str, error_type: &str) {
     ERRORS_TOTAL.with_label_values(&[mode, error_type]).inc();
 }
 
-/// Update the health gauge for one upstream server.
-pub fn set_upstream_health(upstream: &str, server: &str, healthy: bool) {
-    UPSTREAM_HEALTH
-        .with_label_values(&[upstream, server])
-        .set(if healthy { 1 } else { 0 });
+/// Render with `locci_upstream_health` replaced by `health` (upstream, server, healthy).
+/// Read from the live pools at scrape time, so the gauge follows health checks and reloads
+/// and never keeps series for servers that are gone. The lock keeps a concurrent scrape
+/// from rendering between the reset and the refill.
+pub fn render_metrics_with_health(health: Vec<(String, String, bool)>) -> String {
+    static SCRAPE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = SCRAPE.lock().unwrap_or_else(|e| e.into_inner());
+    UPSTREAM_HEALTH.reset();
+    for (upstream, server, healthy) in &health {
+        UPSTREAM_HEALTH
+            .with_label_values(&[upstream, server])
+            .set(i64::from(*healthy));
+    }
+    render_metrics()
 }
 
 /// Render all registered metrics in Prometheus text exposition format.

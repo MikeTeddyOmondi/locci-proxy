@@ -114,8 +114,8 @@ fn redact_sensitive(value: &mut Value) {
     }
 }
 
-async fn get_metrics() -> axum::response::Response {
-    let body = metrics::render_metrics();
+async fn get_metrics(State(mgr): State<Arc<ServiceManager>>) -> axum::response::Response {
+    let body = metrics::render_metrics_with_health(mgr.upstream_health());
     axum::response::Response::builder()
         .status(StatusCode::OK)
         .header("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
