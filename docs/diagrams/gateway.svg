@@ -1,0 +1,68 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 980 930" width="980" height="930" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" fill="#0f172a">
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#334155"/></marker></defs>
+<rect width="980" height="930" fill="#ffffff"/>
+<rect x="250" y="20" width="400" height="60" rx="8" fill="#f8fafc" stroke="#334155" stroke-width="1.5"/>
+<text x="450.0" y="41.5" text-anchor="middle" dominant-baseline="middle" font-size="14" font-weight="600">Request arrives on the listener</text>
+<text x="450.0" y="58.5" text-anchor="middle" dominant-baseline="middle" font-size="13">new_ctx: request id (UUID v4), state snapshot</text>
+<rect x="250" y="130" width="400" height="70" rx="8" fill="#f8fafc" stroke="#334155" stroke-width="1.5"/>
+<text x="450.0" y="156.5" text-anchor="middle" dominant-baseline="middle" font-size="14" font-weight="600">Match a route</text>
+<text x="450.0" y="173.5" text-anchor="middle" dominant-baseline="middle" font-size="13">longest pattern first, path and method must match</text>
+<rect x="250" y="270" width="400" height="70" rx="8" fill="#f8fafc" stroke="#334155" stroke-width="1.5"/>
+<text x="450.0" y="296.5" text-anchor="middle" dominant-baseline="middle" font-size="14" font-weight="600">Run the route&#x27;s middlewares in order</text>
+<text x="450.0" y="313.5" text-anchor="middle" dominant-baseline="middle" font-size="13">rate_limit, auth, cors</text>
+<rect x="250" y="420" width="400" height="60" rx="8" fill="#f8fafc" stroke="#334155" stroke-width="1.5"/>
+<text x="450.0" y="441.5" text-anchor="middle" dominant-baseline="middle" font-size="14" font-weight="600">Pick an upstream server</text>
+<text x="450.0" y="458.5" text-anchor="middle" dominant-baseline="middle" font-size="13">route.upstream pool, round robin, healthy only</text>
+<rect x="250" y="520" width="400" height="80" rx="8" fill="#f8fafc" stroke="#334155" stroke-width="1.5"/>
+<text x="450.0" y="543.0" text-anchor="middle" dominant-baseline="middle" font-size="14" font-weight="600">Rewrite the upstream request</text>
+<text x="450.0" y="560.0" text-anchor="middle" dominant-baseline="middle" font-size="13">x-request-id, Host = sni for TLS upstreams,</text>
+<text x="450.0" y="577.0" text-anchor="middle" dominant-baseline="middle" font-size="13">origin-form URI, strip_prefix, query kept</text>
+<rect x="250" y="640" width="400" height="60" rx="8" fill="#f8fafc" stroke="#334155" stroke-width="1.5"/>
+<text x="450.0" y="661.5" text-anchor="middle" dominant-baseline="middle" font-size="14" font-weight="600">Forward to the upstream</text>
+<text x="450.0" y="678.5" text-anchor="middle" dominant-baseline="middle" font-size="13">connect and read timeouts (route timeout_secs wins)</text>
+<rect x="250" y="740" width="400" height="60" rx="8" fill="#f8fafc" stroke="#334155" stroke-width="1.5"/>
+<text x="450.0" y="761.5" text-anchor="middle" dominant-baseline="middle" font-size="14" font-weight="600">Send the response</text>
+<text x="450.0" y="778.5" text-anchor="middle" dominant-baseline="middle" font-size="13">cors: access-control-allow-origin, vary: Origin</text>
+<rect x="250" y="840" width="400" height="60" rx="8" fill="#f8fafc" stroke="#334155" stroke-width="1.5"/>
+<text x="450.0" y="861.5" text-anchor="middle" dominant-baseline="middle" font-size="14" font-weight="600">Log and record metrics</text>
+<text x="450.0" y="878.5" text-anchor="middle" dominant-baseline="middle" font-size="13">request_id, status, duration_ms; every outcome</text>
+<polyline points="450,80 450,130" fill="none" stroke="#334155" stroke-width="1.5" marker-end="url(#arrow)"/>
+<polyline points="450,200 450,270" fill="none" stroke="#334155" stroke-width="1.5" marker-end="url(#arrow)"/>
+<polyline points="450,340 450,420" fill="none" stroke="#334155" stroke-width="1.5" marker-end="url(#arrow)"/>
+<polyline points="450,480 450,520" fill="none" stroke="#334155" stroke-width="1.5" marker-end="url(#arrow)"/>
+<polyline points="450,600 450,640" fill="none" stroke="#334155" stroke-width="1.5" marker-end="url(#arrow)"/>
+<polyline points="450,700 450,740" fill="none" stroke="#334155" stroke-width="1.5" marker-end="url(#arrow)"/>
+<polyline points="450,800 450,840" fill="none" stroke="#334155" stroke-width="1.5" marker-end="url(#arrow)"/>
+<rect x="720" y="112" width="240" height="44" rx="8" fill="#fef2f2" stroke="#dc2626" stroke-width="1.5"/>
+<text x="840.0" y="125.5" text-anchor="middle" dominant-baseline="middle" font-size="14" font-weight="600">404 Not Found</text>
+<text x="840.0" y="142.5" text-anchor="middle" dominant-baseline="middle" font-size="13">no route path matches</text>
+<polyline points="650,150 720,134.0" fill="none" stroke="#334155" stroke-width="1.5" marker-end="url(#arrow)"/>
+<rect x="720" y="164" width="240" height="44" rx="8" fill="#fef2f2" stroke="#dc2626" stroke-width="1.5"/>
+<text x="840.0" y="177.5" text-anchor="middle" dominant-baseline="middle" font-size="14" font-weight="600">405 + Allow header</text>
+<text x="840.0" y="194.5" text-anchor="middle" dominant-baseline="middle" font-size="13">path matches, method does not</text>
+<polyline points="650,180 720,186.0" fill="none" stroke="#334155" stroke-width="1.5" marker-end="url(#arrow)"/>
+<rect x="720" y="236" width="240" height="40" rx="8" fill="#fef2f2" stroke="#dc2626" stroke-width="1.5"/>
+<text x="840.0" y="247.5" text-anchor="middle" dominant-baseline="middle" font-size="14" font-weight="600">429 Too Many Requests</text>
+<text x="840.0" y="264.5" text-anchor="middle" dominant-baseline="middle" font-size="13">rate_limit bucket empty</text>
+<polyline points="650,285 720,256.0" fill="none" stroke="#334155" stroke-width="1.5" marker-end="url(#arrow)"/>
+<rect x="720" y="284" width="240" height="40" rx="8" fill="#fef2f2" stroke="#dc2626" stroke-width="1.5"/>
+<text x="840.0" y="295.5" text-anchor="middle" dominant-baseline="middle" font-size="14" font-weight="600">401 Unauthorized</text>
+<text x="840.0" y="312.5" text-anchor="middle" dominant-baseline="middle" font-size="13">auth: no valid HS256 JWT</text>
+<polyline points="650,305 720,304.0" fill="none" stroke="#334155" stroke-width="1.5" marker-end="url(#arrow)"/>
+<rect x="720" y="332" width="240" height="40" rx="8" fill="#fef2f2" stroke="#dc2626" stroke-width="1.5"/>
+<text x="840.0" y="343.5" text-anchor="middle" dominant-baseline="middle" font-size="14" font-weight="600">204 preflight answer</text>
+<text x="840.0" y="360.5" text-anchor="middle" dominant-baseline="middle" font-size="13">cors: OPTIONS + request-method</text>
+<polyline points="650,325 720,352.0" fill="none" stroke="#334155" stroke-width="1.5" marker-end="url(#arrow)"/>
+<rect x="720" y="426" width="240" height="44" rx="8" fill="#fef2f2" stroke="#dc2626" stroke-width="1.5"/>
+<text x="840.0" y="439.5" text-anchor="middle" dominant-baseline="middle" font-size="14" font-weight="600">500 Internal Server Error</text>
+<text x="840.0" y="456.5" text-anchor="middle" dominant-baseline="middle" font-size="13">no healthy server in the pool</text>
+<polyline points="650,450 720,448.0" fill="none" stroke="#334155" stroke-width="1.5" marker-end="url(#arrow)"/>
+<rect x="720" y="648" width="240" height="44" rx="8" fill="#fef2f2" stroke="#dc2626" stroke-width="1.5"/>
+<text x="840.0" y="661.5" text-anchor="middle" dominant-baseline="middle" font-size="14" font-weight="600">502 Bad Gateway</text>
+<text x="840.0" y="678.5" text-anchor="middle" dominant-baseline="middle" font-size="13">connect or read failure</text>
+<polyline points="650,670 720,670.0" fill="none" stroke="#334155" stroke-width="1.5" marker-end="url(#arrow)"/>
+<text x="60" y="40" text-anchor="start" dominant-baseline="middle" font-size="13" fill="#334155" font-weight="600" stroke="#ffffff" stroke-width="4" paint-order="stroke">api_gateway</text>
+<text x="60" y="60" text-anchor="start" dominant-baseline="middle" font-size="12" fill="#334155" stroke="#ffffff" stroke-width="4" paint-order="stroke">request lifecycle</text>
+<text x="60" y="330" text-anchor="start" dominant-baseline="middle" font-size="12" fill="#dc2626" stroke="#ffffff" stroke-width="4" paint-order="stroke">stops early</text>
+<text x="60" y="348" text-anchor="start" dominant-baseline="middle" font-size="12" fill="#dc2626" stroke="#ffffff" stroke-width="4" paint-order="stroke">on the right</text>
+</svg>

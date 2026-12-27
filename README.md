@@ -13,9 +13,12 @@ A high-performance reverse proxy built on [Pingora](https://github.com/cloudflar
 - Two operation modes from one binary — `load_balancer` and `api_gateway`
 - Round-robin load balancing with active health checks (HTTP or TCP)
 - Path-based routing using regex patterns, longest-match-first
-- TLS upstream support with configurable SNI
-- Structured logging via `tracing`, level controllable from config or `RUST_LOG`
-- HTTP control API for runtime status and config inspection
+- TLS termination at the listener, and verified TLS to upstreams with configurable SNI
+- Gateway middlewares: token-bucket rate limiting, HS256 JWT auth, CORS
+- Hot reload of upstreams and routes on `SIGHUP`, without dropping connections
+- Stateless by design: the YAML file is the only state, so instances scale out with nothing to sync
+- Prometheus metrics, structured logging with a request id per request
+- Read-only HTTP control API for status, live config and metrics
 - `.env` file support via `dotenvy`
 - Multi-platform Docker image (`linux/amd64`, `linux/arm64`)
 
@@ -117,7 +120,7 @@ control_api:
   api_key: "your-api-key"
 ```
 
-See [GUIDE.md](GUIDE.md) for the full configuration reference.
+See [docs/USAGE.md](docs/USAGE.md) for the full configuration reference.
 
 ---
 
@@ -147,11 +150,16 @@ Request path is matched against regex route patterns. Each route forwards to a n
 
 ## Control API
 
+Read-only. Send the `control_api.api_key` as a bearer token (required when the API is not on loopback):
+
 ```bash
-curl http://localhost:8485/api/v1/status   # running mode
-curl http://localhost:8485/api/v1/config   # full config as JSON
-curl http://localhost:8485/api/v1/metrics  # metrics (stub)
+H="Authorization: Bearer $LOCCI_API_KEY"
+curl -H "$H" http://localhost:8485/api/v1/status    # mode and liveness
+curl -H "$H" http://localhost:8485/api/v1/config    # live config, secrets redacted
+curl -H "$H" http://localhost:8485/api/v1/metrics   # Prometheus metrics
 ```
+
+To change routes or upstreams, edit the YAML and send `SIGHUP`. Details in [docs/API.md](docs/API.md).
 
 ---
 
@@ -169,32 +177,37 @@ just stop          # kill proxy + all upstream servers
 just              # list all recipes
 ```
 
-See [examples/README.md](examples/README.md) for the full local demo walkthrough.
+See [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) for setup, testing and benchmarks, and [examples/README.md](examples/README.md) for the demo fixtures.
 
 ---
 
 ## Docker Compose
 
 ```bash
-PROXY_HOST=proxy.locci.cloud \
 docker compose up -d
 ```
 
-Starts locci-proxy with Traefik handling TLS termination and automatic Let's Encrypt certificates.
+Starts locci-proxy with `config.yaml` mounted. Its labels route `PROXY_HOST` and `CONTROL_HOST` through an existing Traefik on the `locci-network` network (Traefik itself is not started). See [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md#docker-and-compose).
 
 ---
 
 ## Releases
 
-Pushing a `v*` tag builds the binaries and the Docker image, then publishes them to GitHub Releases, Docker Hub and `s3.locci.cloud/locci-cloud/proxy/releases/<tag>/` (see [Install](#install)). Each archive has a `.sha256` next to it, and `checksums.sha256` covers all of them.
+Pushing a `v*` tag builds the binaries and the Docker image, then publishes them to GitHub Releases, Docker Hub and `s3.locci.cloud/locci-cloud/proxy/releases/<tag>/` (see [Install](#install)). Each archive has a `.sha256` next to it, and `checksums.sha256` covers all of them. The process is in [docs/RELEASE.md](docs/RELEASE.md).
 
 ---
 
 ## Documentation
 
-- [GUIDE.md](GUIDE.md) — comprehensive guide covering all configuration options, modes, Docker, CI/CD, and the local demo
-- [REFERENCE.md](REFERENCE.md) — internal code structure and type reference
-- [examples/README.md](examples/README.md) — json-server demo walkthrough
+| Doc | Covers |
+|---|---|
+| [docs/INSTALL.md](docs/INSTALL.md) | Binaries, Docker, building from source, systemd, upgrading from 0.1 |
+| [docs/USAGE.md](docs/USAGE.md) | Every config field, both modes, middlewares, TLS, timeouts, logging, hot reload |
+| [docs/API.md](docs/API.md) | Control API, metrics, and the responses and headers the proxy adds |
+| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Design, request flows, state and reload, with diagrams ([PDF](docs/architecture.pdf)) |
+| [docs/RELEASE.md](docs/RELEASE.md) | Cutting a release, the release workflow, recovering a failed run |
+| [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) | Local setup, demos, tests, benchmarks, monitoring, conventions |
+| [examples/README.md](examples/README.md) | The json-server and Go demo upstreams |
 
 ---
 

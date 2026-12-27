@@ -20,7 +20,7 @@ Dockerfile
 compose.yaml
 
 # Docs & examples (not needed in the image)
-REFERENCE.md
+docs/
 examples/
 
 # CI
