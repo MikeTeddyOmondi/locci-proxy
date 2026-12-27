@@ -312,6 +312,5 @@ These are accepted by the config but not implemented yet:
 
 - **`strategy`** is required, but every group uses round robin.
 - **`health_check.timeout_secs`** is required in the block but not applied; checks use Pingora's defaults (a 1 second connect timeout).
-- **`locci_upstream_health`** is set to 1 for every server at startup and is not updated by health checks ([API.md](API.md#metrics)).
 - **Subcommands** shown by `--help` (`start`, `status`, `add-route`, `remove-route`, `add-upstream`, `remove-upstream`) are leftovers and do nothing: the proxy starts normally whatever subcommand is given. State changes go through the YAML file.
 - **`--help` lists `hybrid` for `--mode`**; only `lb` and `gateway` are accepted.

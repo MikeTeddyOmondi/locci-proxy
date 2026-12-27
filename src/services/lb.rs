@@ -204,13 +204,6 @@ fn new_lb(config: &UnifiedConfig, upstream_name: &str) -> ProxyResult<LoadBalanc
         });
     }
 
-    // Initialise the health gauge for every server in this upstream group.
-    // Default to healthy (1) — health checks will update the gauge over time
-    // when a health_check block is configured.
-    for server_addr in &upstream.servers {
-        metrics::set_upstream_health(upstream_name, server_addr, true);
-    }
-
     let mut lb =
         LoadBalancer::try_from_iter(upstream.servers.iter().map(|s| s.as_str())).map_err(|e| {
             ProxyError::LoadBalancerBuild {
