@@ -180,10 +180,12 @@ jobs:
             echo "::notice::$dest already published, leaving it as is"; exit 0
           fi
           # checksums.sha256 last: its presence marks the release as complete.
+          # `--overwrite=true`, not `--overwrite`: the flag takes an optional value and
+          # would otherwise swallow the next argument (the file) as that value.
           for f in artifacts/locci-proxy-*; do
-            "$rc" cp --overwrite "$f" "$dest/$(basename "$f")"
+            "$rc" cp --overwrite=true "$f" "$dest/$(basename "$f")"
           done
-          "$rc" cp --overwrite --content-type text/plain artifacts/checksums.sha256 "$dest/checksums.sha256"
+          "$rc" cp --overwrite=true --content-type text/plain artifacts/checksums.sha256 "$dest/checksums.sha256"
 
       - name: Create Release
         uses: softprops/action-gh-release@v2
@@ -207,5 +209,4 @@ jobs:
             | Linux arm64 (static) | `locci-proxy-linux-arm64.tar.gz` |
             | macOS arm64 | `locci-proxy-darwin-arm64.tar.gz` |
 
-            Also at `https://s3.locci.cloud/locci-cloud/proxy/releases/${{ github.ref_name }}/<file>`.
             Verify with `shasum -a 256 -c checksums.sha256`.
